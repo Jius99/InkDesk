@@ -1220,7 +1220,7 @@ window.InkStudio = (() => {
 
   function renderUpdateCard(upd, isPhone) {
     const esc = C.esc;
-    const u = upd || { currentVersion: '1.3.0', repo: 'Jius99/InkDesk', autoCheck: true, checkedAt: 0, latestVersion: '', tagName: '', hasUpdate: false, updateAvailable: false, assets: [], error: '' };
+    const u = upd || { currentVersion: '1.3.1', repo: 'Jius99/InkDesk', autoCheck: true, checkedAt: 0, latestVersion: '', tagName: '', hasUpdate: false, updateAvailable: false, assets: [], error: '' };
     const statusText = updBusy ? '正在检查…' : u.updateAvailable ? ('有新版本 ' + (u.tagName || 'v' + u.latestVersion)) : u.latestVersion ? '已是最新版本' : '待检查';
     const checkedLabel = u.checkedAt ? C.when(u.checkedAt) : '尚未检查';
     const winAsset = (u.assets || []).find(a => a.target === 'windows');
@@ -1231,7 +1231,7 @@ window.InkStudio = (() => {
     actions.push(C.btn('st_upd_auto', u.autoCheck ? '自动检查：开' : '自动检查：关', 'CheckCircle2', 'soft', u.autoCheck ? '0' : '1'));
     if (!isPhone && u.updateAvailable && winAsset) actions.push(C.btn('st_upd_dl', '下载 Windows 新版', 'Download', 'soft', 'windows'));
     if (!isPhone && u.updateAvailable && apkAsset) actions.push(C.btn('st_upd_dl', '下载安卓 APK', 'Smartphone', 'soft', 'android'));
-    if (isPhone && u.apkUrl) actions.push(C.btn('st_upd_open', '下载新版 APK', 'Download', 'soft', u.apkUrl));
+    if (isPhone && u.updateAvailable && u.apkUrl) actions.push(C.btn('st_upd_open', '下载新版 APK', 'Download', 'soft', u.apkUrl));
     if (u.releaseUrl) {
       if (isPhone) actions.push(C.btn('st_upd_open', '打开 GitHub 发布页', 'ArrowUpRight', 'plain', u.releaseUrl));
       else actions.push(`<a class="plain link-btn" href="${esc(u.releaseUrl)}" target="_blank" rel="noopener noreferrer">${C.icon('ArrowUpRight', 16)}GitHub 发布页</a>`);

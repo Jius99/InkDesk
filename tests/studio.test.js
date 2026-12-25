@@ -280,6 +280,95 @@ test('GitHub 自动更新检查、SHA-256 校验下载与防篡改拦截（本�
   await assert.rejects(() => call('update_download', { target: 'windows' }), /SHA-256/);
 });
 
+test('GitHub API 触发 403 限流时自动回退至 github.com 网页/Atom/expanded_assets 通道并校验 SHA-256', async t => {
+  const payload = Buffer.from('mock-web-fallback-zip-bytes');
+  const goodSha = createHash('sha256').update(payload).digest('hex');
+  const apkSha = 'a'.repeat(64);
+  let apiHits = 0;
+
+  const mockServer = http.createServer((req, res) => {
+    if (req.url === '/api/releases/latest') {
+      apiHits++;
+      res.writeHead(403, {
+        'Content-Type': 'application/json',
+        'X-RateLimit-Remaining': '0',
+        'X-RateLimit-Reset': String(Math.floor(Date.now() / 1000) + 1800),
+      });
+      res.end(JSON.stringify({ message: 'API rate limit exceeded for 1.2.3.4' }));
+      return;
+    }
+    if (req.url === '/Jius99/InkDesk/releases/latest') {
+      res.writeHead(302, { Location: '/Jius99/InkDesk/releases/tag/v9.9.8' });
+      res.end();
+      return;
+    }
+    if (req.url === '/Jius99/InkDesk/releases.atom') {
+      res.writeHead(200, { 'Content-Type': 'application/atom+xml; charset=utf-8' });
+      res.end(`<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v9.9.8</id>
+    <updated>2026-12-26T01:00:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/Jius99/InkDesk/releases/tag/v9.9.8"/>
+    <title>拾墨 v9.9.8</title>
+    <content type="html">&lt;p&gt;网页回退测试更新日志&lt;/p&gt;&lt;pre&gt;&lt;code&gt;${goodSha}  InkDesk-v9.9.8-Windows-x64.zip&lt;/code&gt;&lt;/pre&gt;</content>
+  </entry>
+</feed>`);
+      return;
+    }
+    if (req.url === '/Jius99/InkDesk/releases/expanded_assets/v9.9.8') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<ul>
+  <li><a href="/Jius99/InkDesk/releases/download/v9.9.8/InkDesk-v9.9.8-Android.apk">APK</a><span>sha256:${apkSha}</span></li>
+  <li><a href="/Jius99/InkDesk/releases/download/v9.9.8/InkDesk-v9.9.8-Windows-x64.zip">ZIP</a><span>sha256:${goodSha}</span></li>
+</ul>`);
+      return;
+    }
+    if (req.url === '/Jius99/InkDesk/releases/download/v9.9.8/InkDesk-v9.9.8-Windows-x64.zip') {
+      res.writeHead(200, { 'Content-Type': 'application/zip' });
+      res.end(payload);
+      return;
+    }
+    res.writeHead(404); res.end();
+  });
+
+  await once(mockServer.listen(0, '127.0.0.1'), 'listening');
+  const base = 'http://127.0.0.1:' + mockServer.address().port;
+  const prevUrl = process.env.INKDESK_UPDATE_URL;
+  const prevWeb = process.env.INKDESK_UPDATE_WEB_BASE;
+  process.env.INKDESK_UPDATE_URL = base + '/api/releases/latest';
+  process.env.INKDESK_UPDATE_WEB_BASE = base;
+  t.after(async () => {
+    if (prevUrl === undefined) delete process.env.INKDESK_UPDATE_URL; else process.env.INKDESK_UPDATE_URL = prevUrl;
+    if (prevWeb === undefined) delete process.env.INKDESK_UPDATE_WEB_BASE; else process.env.INKDESK_UPDATE_WEB_BASE = prevWeb;
+    await new Promise(done => mockServer.close(done));
+  });
+
+  const { call } = createHarness(t);
+  const res1 = await call('update_check', { force: true });
+  assert.equal(apiHits, 1);
+  assert.equal(res1.error, '');
+  assert.equal(res1.hasUpdate, true);
+  assert.equal(res1.tagName, 'v9.9.8');
+  assert.equal(res1.latestVersion, '9.9.8');
+  assert.equal(res1.releaseName, '拾墨 v9.9.8');
+  assert.match(res1.notes, /网页回退测试更新日志/);
+  assert.equal(res1.assets.length, 2);
+  assert.equal(res1.assets.find(a => a.target === 'windows').sha256, goodSha);
+  assert.equal(res1.assets.find(a => a.target === 'android').sha256, apkSha);
+
+  // 冷却期内再次强制检查应直接走网页通道，不再反复触发 403 API
+  const res2 = await call('update_check', { force: true });
+  assert.equal(apiHits, 1);
+  assert.equal(res2.error, '');
+  assert.equal(res2.tagName, 'v9.9.8');
+
+  const dl = await call('update_download', { target: 'windows' });
+  assert.equal(dl.verified, true);
+  assert.equal(dl.sha256, goodSha);
+  assert.ok(fs.existsSync(dl.path));
+});
+
 test('merge.js 支持 meta 字段的深层比较与冲突副本保留', () => {
   const baseRec = {
     id: 'fs1', type: 'foreshadow', bookId: 'b1', title: '挂钟', body: '', tag: '主线',

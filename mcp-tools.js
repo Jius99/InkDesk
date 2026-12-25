@@ -1,7 +1,7 @@
 'use strict';
 
 // The same registry powers offline discovery in mcp.js and validation on the live desktop.
-const version='1.3.0';
+const version='1.3.1';
 const registry=new Map();
 const validate=(value,schema,field)=>{
   const {type}=schema;
