@@ -12,9 +12,24 @@ window.InkStudio = (() => {
   const cView = { id: '', x: 40, y: 40, z: 1, connectFrom: '', selectedNode: '' };
   let drag = null;
   let edOutlineOpen = false;
+  let edOutlineTab = 'read'; // 'read' | 'long' | 'beats'
+  let edOutlineTall = false;
+  let modalOutlineTab = 'long'; // 'long' | 'beats' (used on narrow screens)
+  let modalMdPreview = false;
   let outlineModalChId = '';
+  let outSaveTimer = null;
+  let dirtyOutline = null;
   let updBusy = false;
   let pickingRoleId = '';
+
+  const OUT_SNIPPETS = [
+    ['起', '\n### 【起】开篇切入\n- '],
+    ['承', '\n### 【承】推进铺垫\n- '],
+    ['转', '\n### 【转】冲突转折\n- '],
+    ['合', '\n### 【合】高潮落点\n- '],
+    ['伏笔', '\n> 伏笔埋设/回收：'],
+    ['钩子', '\n> 章末钩子：'],
+  ];
 
   const IMG_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
   const safeImg = u => (typeof u === 'string' && IMG_RE.test(u) && u.length <= 1100000) ? u : '';
@@ -965,6 +980,17 @@ window.InkStudio = (() => {
 
   function bindGlobalPointers() {
     document.addEventListener('pointerdown', e => {
+      // Desktop editor outline resizer drag
+      const edRsz = e.target.closest?.('.ed-resizer');
+      if (edRsz && e.button !== 2) {
+        const panel = document.querySelector('#edOutline');
+        if (!panel) return;
+        e.preventDefault();
+        drag = { mode: 'edresize', el: panel, sx: e.clientX, sw: panel.getBoundingClientRect().width, moved: false };
+        document.body.classList.add('resizing-out');
+        return;
+      }
+
       const stage = e.target.closest?.('.stage');
       if (!stage || e.button === 2) return;
       if (e.target.closest('button, select, input, .edge-hit, .edge-label')) return;
@@ -1031,6 +1057,13 @@ window.InkStudio = (() => {
       if (!drag) return;
       const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
       if (Math.hypot(dx, dy) > 4) drag.moved = true;
+      if (drag.mode === 'edresize') {
+        const maxW = Math.min(720, Math.round(window.innerWidth * 0.6));
+        const nw = Math.max(300, Math.min(maxW, Math.round(drag.sw - dx)));
+        drag.nw = nw;
+        drag.el.style.width = nw + 'px';
+        return;
+      }
       const v = drag.kind === 'rel' ? gView : cView;
       if (drag.mode === 'pan') {
         v.x = Math.round(drag.ox + dx); v.y = Math.round(drag.oy + dy);
@@ -1050,6 +1083,11 @@ window.InkStudio = (() => {
     document.addEventListener('pointerup', () => {
       if (!drag) return;
       const d = drag; drag = null;
+      if (d.mode === 'edresize') {
+        document.body.classList.remove('resizing-out');
+        if (d.nw) { try { localStorage.outlineWidth = String(d.nw); } catch {} }
+        return;
+      }
       if (d.mode === 'relnode') {
         if (!d.moved) {
           gView.selectedRole = gView.selectedRole === d.roleId ? '' : d.roleId;
@@ -1097,31 +1135,213 @@ window.InkStudio = (() => {
         cView.id = e.target.value; cView.connectFrom = '';
         C.render(); fitViewport('canvas');
       }
+      if (e.target.dataset?.outCh) {
+        scheduleOutlineSave(e.target.dataset.outCh, e.target.dataset.outPrefix || 'moOut');
+      }
+    });
+
+    document.addEventListener('input', e => {
+      const chId = e.target.dataset?.outCh;
+      if (!chId) return;
+      const prefix = e.target.dataset.outPrefix || 'moOut';
+      if (e.target.id === prefix + 'Md') {
+        const wcEl = document.querySelector('#' + prefix + 'Wc');
+        if (wcEl) wcEl.textContent = C.words(e.target.value).toLocaleString() + ' 字';
+      }
+      scheduleOutlineSave(chId, prefix);
     });
   }
 
-  // ==================== 5. 章节细纲工作台（独立弹窗 + 编辑器分栏） ====================
-  function chapterWords(ch) {
+  // ==================== 5. 章节细纲工作台（宽屏长细纲 + 编辑器对照分栏） ====================
+  function chapterWords(ch, overrideBodyWords = null) {
     const scenes = C.getItems().filter(r => !r.deleted && r.type === 'scene' && r.bookId === ch.bookId && r.meta?.chapterId === ch.id);
-    return C.words(ch.body) + scenes.reduce((n, s) => n + C.words(s.body), 0);
+    const chW = overrideBodyWords !== null ? overrideBodyWords : C.words(ch.body);
+    return chW + scenes.reduce((n, s) => n + C.words(s.body), 0);
   }
 
-  function renderOutlineContent(ch, inEditor = false) {
-    const esc = C.esc, m = ch.meta || {}, beats = Array.isArray(m.beats) ? m.beats : [];
+  function chapterHasOutline(ch) {
+    if (!ch || ch.type !== 'chapter') return false;
+    const m = ch.meta || {};
+    return !!(String(m.summary || '').trim() || String(m.goal || '').trim() || String(m.hook || '').trim() ||
+      String(m.outlineMarkdown || '').trim() || (Array.isArray(m.beats) && m.beats.length > 0));
+  }
+
+  function outlineChapterFor(r) {
+    if (!r) return null;
+    if (r.type === 'chapter') return r;
+    if (r.type === 'scene' && r.meta?.chapterId) {
+      const p = C.find(r.meta.chapterId);
+      if (p && !p.deleted && p.type === 'chapter') return p;
+    }
+    return null;
+  }
+
+  function syncOutlineForEditor(r) {
+    const ch = outlineChapterFor(r);
+    if (!ch) { edOutlineOpen = false; return false; }
+    let pref = '';
+    try { pref = localStorage.edOutline || ''; } catch {}
+    if (pref === 'closed') edOutlineOpen = false;
+    else if (pref === 'open') edOutlineOpen = true;
+    else edOutlineOpen = chapterHasOutline(ch);
+    if (edOutlineOpen && !chapterHasOutline(ch) && edOutlineTab === 'read') edOutlineTab = 'long';
+    else if (edOutlineOpen && chapterHasOutline(ch)) edOutlineTab = 'read';
+    return edOutlineOpen;
+  }
+
+  function setOutlineSaveHint(text, prefix = '') {
+    for (const id of prefix ? [prefix + 'SaveHint'] : ['moOutSaveHint', 'edOutSaveHint']) {
+      const el = document.querySelector('#' + id);
+      if (el) el.textContent = text;
+    }
+  }
+
+  function scheduleOutlineSave(chId, prefix) {
+    dirtyOutline = { chId, prefix };
+    setOutlineSaveHint('正在保存…', prefix);
+    clearTimeout(outSaveTimer);
+    outSaveTimer = setTimeout(() => flushOutlineSave(chId, prefix), 380);
+  }
+
+  function flushOutlineSave(forceChId = '', forcePrefix = '', notify = false) {
+    clearTimeout(outSaveTimer);
+    outSaveTimer = null;
+    const chId = forceChId || dirtyOutline?.chId || '';
+    const prefix = forcePrefix || dirtyOutline?.prefix || '';
+    dirtyOutline = null;
+    if (!chId || !prefix) return false;
+
+    const sumEl = document.querySelector('#' + prefix + 'Summary');
+    const goalEl = document.querySelector('#' + prefix + 'Goal');
+    const hookEl = document.querySelector('#' + prefix + 'Hook');
+    const stEl = document.querySelector('#' + prefix + 'Status');
+    const tgtEl = document.querySelector('#' + prefix + 'Target');
+    const mdEl = document.querySelector('#' + prefix + 'Md');
+    if (!sumEl && !goalEl && !hookEl && !stEl && !tgtEl && !mdEl) return false;
+
+    if (C.getEditing?.() === chId) C.saveEdit?.();
+    const ch = C.find(chId);
+    if (!ch || ch.type !== 'chapter') return false;
+
+    const prev = ch.meta || {};
+    const next = { ...prev };
+    if (sumEl) next.summary = sumEl.value.trim();
+    if (goalEl) next.goal = goalEl.value.trim();
+    if (hookEl) next.hook = hookEl.value.trim();
+    if (stEl) next.status = stEl.value || 'draft';
+    if (tgtEl) {
+      const raw = tgtEl.value;
+      next.targetWords = raw ? Math.max(0, Math.min(500000, Math.round(Number(raw)) || 0)) : 0;
+    }
+    if (mdEl) next.outlineMarkdown = mdEl.value;
+
+    const same = (prev.summary || '') === (next.summary || '') &&
+      (prev.goal || '') === (next.goal || '') &&
+      (prev.hook || '') === (next.hook || '') &&
+      (prev.status || 'draft') === (next.status || 'draft') &&
+      (Number(prev.targetWords) || 0) === (Number(next.targetWords) || 0) &&
+      (prev.outlineMarkdown || '') === (next.outlineMarkdown || '');
+
+    if (!same) {
+      const updated = C.revise(ch, { meta: next });
+      C.update([updated]);
+      if (C.syncEditorOld) C.syncEditorOld(updated);
+    }
+    setOutlineSaveHint('已自动保存', prefix);
+    if (notify) C.toast('已保存章节细纲');
+    return !same;
+  }
+
+  function renderOutlineMarkdown(raw) {
+    const src = String(raw || '').replace(/\r\n?/g, '\n').trim();
+    if (!src) return '';
+    const inline = s => C.esc(s)
+      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    const lines = src.split('\n');
+    let out = '', listTag = '', para = [];
+    const flushPara = () => {
+      if (!para.length) return;
+      out += `<p>${para.map(inline).join('<br>')}</p>`;
+      para = [];
+    };
+    const closeList = () => {
+      if (!listTag) return;
+      out += `</${listTag}>`;
+      listTag = '';
+    };
+    for (const rawLine of lines) {
+      const line = rawLine.trimEnd();
+      const trimmed = line.trim();
+      if (!trimmed) { flushPara(); closeList(); continue; }
+      const hm = /^#{1,4}\s+(.+)$/.exec(trimmed);
+      if (hm) { flushPara(); closeList(); out += `<h4>${inline(hm[1])}</h4>`; continue; }
+      const bm = /^>\s?(.*)$/.exec(trimmed);
+      if (bm) { flushPara(); closeList(); out += `<blockquote>${inline(bm[1])}</blockquote>`; continue; }
+      const ul = /^[-*•]\s+(.+)$/.exec(trimmed);
+      if (ul) {
+        flushPara();
+        if (listTag !== 'ul') { closeList(); listTag = 'ul'; out += '<ul>'; }
+        out += `<li>${inline(ul[1])}</li>`;
+        continue;
+      }
+      const ol = /^\d+\.\s+(.+)$/.exec(trimmed);
+      if (ol) {
+        flushPara();
+        if (listTag !== 'ol') { closeList(); listTag = 'ol'; out += '<ol>'; }
+        out += `<li>${inline(ol[1])}</li>`;
+        continue;
+      }
+      closeList();
+      para.push(trimmed);
+    }
+    flushPara();
+    closeList();
+    return out;
+  }
+
+  function renderOutlineProgress(ch, liveBodyWords = null) {
+    const m = ch.meta || {}, beats = Array.isArray(m.beats) ? m.beats : [];
     const done = beats.filter(b => b.done).length;
-    const totalW = chapterWords(ch), targetW = Number(m.targetWords) || 0;
+    const totalW = chapterWords(ch, liveBodyWords), targetW = Number(m.targetWords) || 0;
     const pct = targetW > 0 ? Math.min(100, Math.round((totalW / targetW) * 100)) : 0;
-    const prefix = inEditor ? 'edOut' : 'moOut';
-    const beatRows = beats.map((b, i) => `
-      <div class="beat-item ${b.done ? 'done' : ''}" data-beat-id="${esc(b.id)}">
+    return `<div class="outline-prog" id="outProgBox">
+      <div class="row between"><small>节拍进度：<b>${done} / ${beats.length}</b></small><small>正文字数：<b id="outLiveWords">${totalW.toLocaleString()}</b>${targetW ? ` / ${targetW.toLocaleString()} (<span id="outLivePct">${pct}</span>%)` : ''}</small></div>
+      ${targetW ? `<div class="prog-bar"><i id="outLiveBar" style="width:${pct}%"></i></div>` : ''}
+    </div>`;
+  }
+
+  function updateOutlineLiveWords(r, liveBodyWords) {
+    const ch = outlineChapterFor(r);
+    if (!ch || !document.querySelector('#outLiveWords')) return;
+    const scenes = C.getItems().filter(x => !x.deleted && x.type === 'scene' && x.bookId === ch.bookId && x.meta?.chapterId === ch.id);
+    let totalW = 0;
+    if (r.type === 'chapter') totalW = liveBodyWords + scenes.reduce((n, s) => n + C.words(s.body), 0);
+    else totalW = C.words(ch.body) + scenes.reduce((n, s) => n + (s.id === r.id ? liveBodyWords : C.words(s.body)), 0);
+    const targetW = Number(ch.meta?.targetWords) || 0;
+    const pct = targetW > 0 ? Math.min(100, Math.round((totalW / targetW) * 100)) : 0;
+    const wEl = document.querySelector('#outLiveWords');
+    if (wEl) wEl.textContent = totalW.toLocaleString();
+    const pEl = document.querySelector('#outLivePct');
+    if (pEl) pEl.textContent = String(pct);
+    const bEl = document.querySelector('#outLiveBar');
+    if (bEl) bEl.style.width = pct + '%';
+  }
+
+  function renderBeatItems(ch, activeSceneId = '') {
+    const esc = C.esc, beats = Array.isArray(ch.meta?.beats) ? ch.meta.beats : [];
+    if (!beats.length) return '<div class="empty-mini">还没有细纲节拍，点「添加节拍」拆解本章的起承转合。</div>';
+    return beats.map((b, i) => {
+      const isCurScene = activeSceneId && b.sceneId === activeSceneId;
+      return `<div class="beat-item ${b.done ? 'done' : ''} ${isCurScene ? 'current-scene' : ''}" data-beat-id="${esc(b.id)}">
         <button type="button" class="beat-chk ${b.done ? 'checked' : ''}" data-a="st_beat_toggle" data-id="${esc(ch.id + '|' + b.id)}" title="${b.done ? '标记未完成' : '标记已完成'}" aria-label="切换节拍完成状态">${b.done ? C.icon('Check', 14) : ''}</button>
         <div class="beat-main">
-          <b>${i + 1}. ${esc(b.title)}</b>
+          <b>${i + 1}. ${esc(b.title)}${isCurScene ? '<span class="badge badge-green" style="margin-left:6px">当前场景</span>' : ''}</b>
           ${b.summary ? `<p>${esc(b.summary)}</p>` : ''}
           <div class="scene-pills">
             ${b.pov ? `<em class="pill">POV · ${esc(b.pov)}</em>` : ''}
             ${b.location ? `<em class="pill">${esc(b.location)}</em>` : ''}
-            ${b.sceneId && C.find(b.sceneId) && !C.find(b.sceneId).deleted ? `<button type="button" class="pill-link" data-a="edit" data-id="${esc(b.sceneId)}">关联场景</button>` : ''}
+            ${b.sceneId && !isCurScene && C.find(b.sceneId) && !C.find(b.sceneId).deleted ? `<button type="button" class="pill-link" data-a="edit" data-id="${esc(b.sceneId)}">打开关联场景</button>` : ''}
           </div>
         </div>
         <div class="scene-ops">
@@ -1130,25 +1350,27 @@ window.InkStudio = (() => {
           ${C.ib('st_beat_edit', '编辑节拍', 'Pencil', ch.id + '|' + b.id)}
           ${C.ib('st_beat_del', '删除节拍', 'Trash2', ch.id + '|' + b.id)}
         </div>
-      </div>`).join('');
+      </div>`;
+    }).join('');
+  }
 
+  function renderOutlineFieldsAndBeats(ch, prefix, activeSceneId = '') {
+    const esc = C.esc, m = ch.meta || {}, beats = Array.isArray(m.beats) ? m.beats : [];
+    const targetW = Number(m.targetWords) || 0;
+    const da = `data-out-ch="${esc(ch.id)}" data-out-prefix="${esc(prefix)}"`;
     return `
-      <div class="outline-prog">
-        <div class="row between"><small>节拍进度：<b>${done} / ${beats.length}</b></small><small>字数：<b>${totalW.toLocaleString()}</b>${targetW ? ` / ${targetW.toLocaleString()} (${pct}%)` : ''}</small></div>
-        ${targetW ? `<div class="prog-bar"><i style="width:${pct}%"></i></div>` : ''}
-      </div>
       <div class="outline-fields">
-        <label class="ofield">本章梗概<input id="${prefix}Summary" maxlength="2000" placeholder="一句话概括本章核心推进与爽点…" value="${esc(m.summary || '')}"></label>
+        <label class="ofield">本章梗概<input id="${prefix}Summary" ${da} maxlength="2000" placeholder="一句话概括本章核心推进与爽点…" value="${esc(m.summary || '')}"></label>
         <div class="grid2">
-          <label class="ofield">主角目标 / 冲突<input id="${prefix}Goal" maxlength="1000" placeholder="主角想达成什么？阻力是什么？" value="${esc(m.goal || '')}"></label>
-          <label class="ofield">章末悬念 / 钩子<input id="${prefix}Hook" maxlength="1000" placeholder="结尾留下什么悬念吸引下一章？" value="${esc(m.hook || '')}"></label>
+          <label class="ofield">主角目标 / 冲突<input id="${prefix}Goal" ${da} maxlength="1000" placeholder="主角想达成什么？阻力是什么？" value="${esc(m.goal || '')}"></label>
+          <label class="ofield">章末悬念 / 钩子<input id="${prefix}Hook" ${da} maxlength="1000" placeholder="结尾留下什么悬念吸引下一章？" value="${esc(m.hook || '')}"></label>
         </div>
         <div class="grid2">
-          <label class="ofield">写作状态<select id="${prefix}Status">${Object.entries(SCENE_STATUS).map(([k, v]) => `<option value="${k}" ${(m.status || 'draft') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
-          <label class="ofield">目标字数<input id="${prefix}Target" type="number" min="0" max="500000" step="500" placeholder="如 3000" value="${targetW || ''}"></label>
+          <label class="ofield">写作状态<select id="${prefix}Status" ${da}>${Object.entries(SCENE_STATUS).map(([k, v]) => `<option value="${k}" ${(m.status || 'draft') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+          <label class="ofield">目标字数<input id="${prefix}Target" ${da} type="number" min="0" max="500000" step="500" placeholder="如 3000" value="${targetW || ''}"></label>
         </div>
         <div class="row between wrap">
-          ${C.btn('st_outline_save', '保存细纲抬头', 'Save', 'soft', ch.id + '|' + prefix)}
+          ${C.btn('st_outline_save', '立即保存', 'Save', 'soft', ch.id + '|' + prefix)}
           ${beats.length ? C.btn('st_outline_to_scenes', '细纲一键转场景', 'FolderTree', 'plain', ch.id) : ''}
         </div>
       </div>
@@ -1156,28 +1378,131 @@ window.InkStudio = (() => {
         <strong>细纲节拍 (${beats.length})</strong>
         ${C.btn('st_beat_add', '添加节拍', 'Plus', 'soft', ch.id)}
       </div>
-      <div class="beat-list">${beatRows || '<div class="empty-mini">还没有细纲节拍，点「添加节拍」拆解本章的起承转合。</div>'}</div>
-      <label class="ofield">自由长细纲 / 备忘（Markdown）<textarea id="${prefix}Md" class="boxarea" rows="${inEditor ? 4 : 3}" placeholder="补充细节、台词草稿或伏笔核对…">${esc(m.outlineMarkdown || '')}</textarea></label>`;
+      <div class="beat-list">${renderBeatItems(ch, activeSceneId)}</div>`;
   }
 
-  function renderEditorOutline(ch) {
-    if (!ch || ch.type !== 'chapter' || !edOutlineOpen) return '';
-    return `<aside class="ed-outline" id="edOutline">
-      <div class="row between ed-outline-head"><strong>${C.icon('List', 16)} 章节细纲</strong>${C.ib('st_ed_outline', '收起细纲', 'X')}</div>
-      <div class="ed-outline-body">${renderOutlineContent(ch, true)}</div>
+  function renderLongOutlinePane(ch, prefix, previewOn = false) {
+    const esc = C.esc, md = ch.meta?.outlineMarkdown || '';
+    const da = `data-out-ch="${esc(ch.id)}" data-out-prefix="${esc(prefix)}"`;
+    const chips = OUT_SNIPPETS.map(([lbl], idx) =>
+      `<button type="button" class="out-chip" data-a="st_out_ins" data-id="${esc(ch.id + '|' + prefix + '|' + idx)}">+ ${lbl}</button>`
+    ).join('');
+    return `<div class="out-long-wrap">
+      <div class="out-quickbar row between wrap">
+        <div class="row wrap" style="gap:5px">${chips}</div>
+        <div class="row" style="gap:8px">
+          <small id="${prefix}Wc" class="out-wc">${C.words(md).toLocaleString()} 字</small>
+          ${prefix === 'moOut' ? C.btn('st_out_md_prev', previewOn ? '返回编辑' : '预览排版', previewOn ? 'PenLine' : 'BookOpen', 'plain', ch.id) : ''}
+        </div>
+      </div>
+      ${previewOn
+        ? `<div class="out-md-view out-md-preview-box">${renderOutlineMarkdown(md) || '<div class="empty-mini">长细纲还是空的，点击「返回编辑」开始编写。</div>'}</div>`
+        : `<textarea id="${prefix}Md" ${da} class="out-long-area" spellcheck="false" placeholder="在这里畅快编写本章长细纲（支持 Markdown 标题 ###、列表 -、引用 >、加粗 **重点**），输入后实时自动保存…">${esc(md)}</textarea>`}
+    </div>`;
+  }
+
+  function renderOutlineReadView(ch, activeSceneId = '') {
+    const esc = C.esc, m = ch.meta || {}, beats = Array.isArray(m.beats) ? m.beats : [];
+    const mdHtml = renderOutlineMarkdown(m.outlineMarkdown || '');
+    const cards = [
+      m.summary ? `<div class="out-meta-card"><em>本章梗概</em><p>${esc(m.summary)}</p></div>` : '',
+      m.goal ? `<div class="out-meta-card"><em>目标 / 冲突</em><p>${esc(m.goal)}</p></div>` : '',
+      m.hook ? `<div class="out-meta-card hook"><em>章末钩子</em><p>${esc(m.hook)}</p></div>` : '',
+    ].filter(Boolean).join('');
+
+    if (!chapterHasOutline(ch)) {
+      return `${renderOutlineProgress(ch)}
+        <div class="empty-mini out-empty-guide">
+          <p>本章还没有编写细纲。</p>
+          <div class="row wrap" style="justify-content:center;gap:8px;margin-top:10px">
+            ${C.btn('st_ed_out_tab', '立即写长细纲', 'ScrollText', 'solid', 'long')}
+            ${C.btn('st_beat_add', '添加节拍', 'Plus', 'soft', ch.id)}
+          </div>
+        </div>`;
+    }
+
+    return `${renderOutlineProgress(ch)}
+      ${cards ? `<div class="out-meta-cards">${cards}</div>` : ''}
+      ${mdHtml ? `<section class="out-read-sec">
+        <div class="row between out-read-head"><strong>${C.icon('ScrollText', 15)}长细纲</strong>${C.btn('st_ed_out_tab', '编辑长细纲', 'PenLine', 'plain', 'long')}</div>
+        <div class="out-md-view">${mdHtml}</div>
+      </section>` : ''}
+      <section class="out-read-sec">
+        <div class="row between out-read-head"><strong>${C.icon('List', 15)}细纲节拍 (${beats.length})</strong>${C.btn('st_beat_add', '添加节拍', 'Plus', 'plain', ch.id)}</div>
+        <div class="beat-list">${renderBeatItems(ch, activeSceneId)}</div>
+      </section>`;
+  }
+
+  function renderEditorOutlineBody(ch, activeSceneId = '') {
+    if (edOutlineTab === 'long') return renderLongOutlinePane(ch, 'edOut', false);
+    if (edOutlineTab === 'beats') return renderOutlineProgress(ch) + renderOutlineFieldsAndBeats(ch, 'edOut', activeSceneId);
+    return renderOutlineReadView(ch, activeSceneId);
+  }
+
+  function renderEditorOutline(r) {
+    const ch = outlineChapterFor(r);
+    if (!ch || !edOutlineOpen) return '';
+    const activeSceneId = r.type === 'scene' ? r.id : '';
+    let savedW = 440;
+    try { const n = Number(localStorage.outlineWidth); if (n >= 300 && n <= 720) savedW = n; } catch {}
+    const tabBtn = (k, lbl) => `<button type="button" class="${edOutlineTab === k ? 'on' : ''}" data-a="st_ed_out_tab" data-id="${k}">${lbl}</button>`;
+    return `<aside class="ed-outline ${edOutlineTall ? 'tall' : ''}" id="edOutline" data-ch-id="${C.esc(ch.id)}" data-scene-id="${C.esc(activeSceneId)}" style="--out-w:${savedW}px">
+      <div class="ed-resizer" title="拖拽调整细纲宽度" aria-hidden="true"></div>
+      <div class="ed-outline-head">
+        <div class="row between" style="gap:6px">
+          <div class="row" style="gap:6px;min-width:0">
+            <strong>${C.icon('ScrollText', 16)}<span>${r.type === 'scene' ? '所属章细纲' : '章节细纲'}</span></strong>
+            <small id="edOutSaveHint" class="out-save-hint">已自动保存</small>
+          </div>
+          <div class="row" style="gap:2px">
+            ${C.ib('st_ed_outline_tall', edOutlineTall ? '降低高度' : '增高细纲', edOutlineTall ? 'ChevronUp' : 'ChevronDown', '')}
+            ${C.ib('st_ch_outline', '全屏/宽屏编写细纲', 'Maximize2', ch.id)}
+            ${C.ib('st_ed_outline', '收起细纲', 'X')}
+          </div>
+        </div>
+        <div class="row between wrap" style="margin-top:8px;gap:6px">
+          <div class="seg ed-out-seg">${tabBtn('read', '对照')}${tabBtn('long', '长细纲')}${tabBtn('beats', '节拍与抬头')}</div>
+          ${r.type === 'scene' ? `<small class="out-ch-badge" title="${C.esc(ch.title || '')}">${C.esc((ch.title || '所属章节').slice(0, 14))}</small>` : ''}
+        </div>
+      </div>
+      <div class="ed-outline-body ${edOutlineTab === 'long' ? 'is-long' : ''}">${renderEditorOutlineBody(ch, activeSceneId)}</div>
     </aside>`;
   }
 
   function openChapterOutlineModal(chId) {
+    flushOutlineSave();
     const ch = C.find(chId);
     if (!ch || ch.type !== 'chapter') return;
     outlineModalChId = ch.id;
+    const inEditorNow = !!C.getEditing?.();
+    const mobTab = (k, lbl) => `<button type="button" class="${modalOutlineTab === k ? 'on' : ''}" data-a="st_mo_out_tab" data-id="${C.esc(ch.id + '|' + k)}">${lbl}</button>`;
     C.pop('章节细纲 · ' + C.esc(ch.title || '未命名章节'), `
-      <div class="outline-modal-wrap">${renderOutlineContent(ch, false)}</div>
-      <div class="row between" style="margin-top:14px">${C.btn('edit', '打开正文写作', 'Pencil', 'soft', ch.id)}${C.btn('close', '关闭', 'Check', 'solid')}</div>`, 'wide-modal');
+      <div class="outline-modal-top row between wrap">
+        ${renderOutlineProgress(ch)}
+        <div class="row" style="gap:10px">
+          <small id="moOutSaveHint" class="out-save-hint">输入即自动保存</small>
+          <div class="seg mo-out-tabs">${mobTab('long', '长细纲')}${mobTab('beats', '节拍与抬头')}</div>
+        </div>
+      </div>
+      <div class="outline-modal-grid mob-${modalOutlineTab}">
+        <section class="out-col-long">
+          <div class="out-col-title"><strong>${C.icon('ScrollText', 16)}自由长细纲（Markdown）</strong></div>
+          ${renderLongOutlinePane(ch, 'moOut', modalMdPreview)}
+        </section>
+        <section class="out-col-meta">
+          ${renderOutlineFieldsAndBeats(ch, 'moOut')}
+        </section>
+      </div>
+      <div class="row between outline-modal-foot">
+        ${inEditorNow
+          ? C.btn('close', '返回正文对照', 'Columns2', 'soft')
+          : C.btn('st_out_write', '打开正文对照写作', 'Columns2', 'soft', ch.id)}
+        ${C.btn('close', '完成关闭', 'Check', 'solid')}
+      </div>`, 'outline-modal');
   }
 
   function openBeatModal(chId, beatId = '') {
+    flushOutlineSave();
     const ch = C.find(chId);
     if (!ch || ch.type !== 'chapter') return;
     const beats = Array.isArray(ch.meta?.beats) ? ch.meta.beats : [];
@@ -1196,12 +1521,30 @@ window.InkStudio = (() => {
   function refreshOutlineUi(chId) {
     const ch = C.find(chId);
     if (!ch) return;
-    const edBox = document.querySelector('#edOutline .ed-outline-body');
-    if (edBox) { edBox.innerHTML = renderOutlineContent(ch, true); return; }
-    if (outlineModalChId === chId && !document.querySelector('#overlay')?.hidden) {
+    const edPanel = document.querySelector('#edOutline');
+    const edBox = edPanel?.querySelector('.ed-outline-body');
+    if (edPanel && edBox && edPanel.dataset.chId === chId) {
+      edBox.className = 'ed-outline-body' + (edOutlineTab === 'long' ? ' is-long' : '');
+      edBox.innerHTML = renderEditorOutlineBody(ch, edPanel.dataset.sceneId || '');
+      const seg = edPanel.querySelector('.ed-out-seg');
+      if (seg) {
+        seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.id === edOutlineTab));
+      }
+    }
+    if (outlineModalChId === chId && !document.querySelector('#overlay')?.hidden && document.querySelector('#modal.outline-modal')) {
       openChapterOutlineModal(chId);
-    } else {
+    } else if (!edPanel) {
       C.render();
+    }
+  }
+
+  function refreshOpenOutline(editingId) {
+    const r = editingId ? C.find(editingId) : null;
+    const ch = outlineChapterFor(r);
+    if (!ch) return;
+    const edPanel = document.querySelector('#edOutline');
+    if (edPanel && edPanel.dataset.chId === ch.id) {
+      refreshOutlineUi(ch.id);
     }
   }
 
@@ -1220,7 +1563,7 @@ window.InkStudio = (() => {
 
   function renderUpdateCard(upd, isPhone) {
     const esc = C.esc;
-    const u = upd || { currentVersion: '1.3.1', repo: 'Jius99/InkDesk', autoCheck: true, checkedAt: 0, latestVersion: '', tagName: '', hasUpdate: false, updateAvailable: false, assets: [], error: '' };
+    const u = upd || { currentVersion: '1.3.2', repo: 'Jius99/InkDesk', autoCheck: true, checkedAt: 0, latestVersion: '', tagName: '', hasUpdate: false, updateAvailable: false, assets: [], error: '' };
     const statusText = updBusy ? '正在检查…' : u.updateAvailable ? ('有新版本 ' + (u.tagName || 'v' + u.latestVersion)) : u.latestVersion ? '已是最新版本' : '待检查';
     const checkedLabel = u.checkedAt ? C.when(u.checkedAt) : '尚未检查';
     const winAsset = (u.assets || []).find(a => a.target === 'windows');
@@ -1411,33 +1754,92 @@ window.InkStudio = (() => {
         return true;
       }
       // 章节细纲
-      case 'st_ch_outline': openChapterOutlineModal(d); return true;
+      case 'st_ch_outline': {
+        if (C.getEditing?.()) C.saveEdit?.();
+        modalMdPreview = false;
+        openChapterOutlineModal(d);
+        return true;
+      }
+      case 'st_out_write': {
+        flushOutlineSave();
+        const ch = C.find(d);
+        if (!ch) return true;
+        edOutlineOpen = true;
+        edOutlineTab = 'read';
+        try { localStorage.edOutline = 'open'; } catch {}
+        C.openEditor(ch, { keepOutlineState: true });
+        return true;
+      }
       case 'st_ed_outline': {
+        flushOutlineSave();
         edOutlineOpen = !edOutlineOpen;
-        const ch = C.getEditing ? C.find(C.getEditing()) : null;
-        if (ch && ch.type === 'chapter') { C.saveEdit?.(); C.openEditor(C.find(ch.id) || ch); }
+        try { localStorage.edOutline = edOutlineOpen ? 'open' : 'closed'; } catch {}
+        const cur = C.getEditing ? C.find(C.getEditing()) : null;
+        const ch = outlineChapterFor(cur);
+        if (cur && ch) {
+          if (edOutlineOpen && !chapterHasOutline(ch)) edOutlineTab = 'long';
+          else if (edOutlineOpen) edOutlineTab = 'read';
+          C.saveEdit?.();
+          C.openEditor(C.find(cur.id) || cur, { keepOutlineState: true });
+        }
+        return true;
+      }
+      case 'st_ed_outline_tall': {
+        edOutlineTall = !edOutlineTall;
+        const panel = document.querySelector('#edOutline');
+        if (panel) panel.classList.toggle('tall', edOutlineTall);
+        const cur = C.getEditing ? C.find(C.getEditing()) : null;
+        const ch = outlineChapterFor(cur);
+        if (cur && ch) {
+          const headBtn = panel?.querySelector('[data-a="st_ed_outline_tall"]');
+          if (headBtn) {
+            headBtn.title = edOutlineTall ? '降低高度' : '增高细纲';
+            headBtn.setAttribute('aria-label', headBtn.title);
+            headBtn.innerHTML = C.icon(edOutlineTall ? 'ChevronUp' : 'ChevronDown');
+          }
+        }
+        return true;
+      }
+      case 'st_ed_out_tab': {
+        flushOutlineSave();
+        edOutlineTab = d || 'read';
+        const edPanel = document.querySelector('#edOutline');
+        if (edPanel?.dataset.chId) refreshOutlineUi(edPanel.dataset.chId);
+        return true;
+      }
+      case 'st_mo_out_tab': {
+        flushOutlineSave();
+        const [chId, tab] = d.split('|');
+        modalOutlineTab = tab || 'long';
+        if (chId) openChapterOutlineModal(chId);
+        return true;
+      }
+      case 'st_out_md_prev': {
+        flushOutlineSave();
+        modalMdPreview = !modalMdPreview;
+        if (d) openChapterOutlineModal(d);
+        return true;
+      }
+      case 'st_out_ins': {
+        const [chId, prefix, idxRaw] = d.split('|');
+        const snip = OUT_SNIPPETS[Number(idxRaw)]?.[1];
+        const ta = document.querySelector('#' + prefix + 'Md');
+        if (!snip || !ta) return true;
+        const start = ta.selectionStart ?? ta.value.length;
+        const end = ta.selectionEnd ?? ta.value.length;
+        const ins = (start === 0 && snip.startsWith('\n')) ? snip.slice(1) : snip;
+        ta.value = ta.value.slice(0, start) + ins + ta.value.slice(end);
+        ta.focus();
+        const pos = start + ins.length;
+        ta.setSelectionRange(pos, pos);
+        const wcEl = document.querySelector('#' + prefix + 'Wc');
+        if (wcEl) wcEl.textContent = C.words(ta.value).toLocaleString() + ' 字';
+        scheduleOutlineSave(chId, prefix);
         return true;
       }
       case 'st_outline_save': {
         const [chId, prefix] = d.split('|');
-        const ch = C.find(chId);
-        if (!ch) return true;
-        const targetRaw = document.querySelector('#' + prefix + 'Target')?.value;
-        const targetWords = targetRaw ? Math.max(0, Math.min(500000, Math.round(Number(targetRaw)) || 0)) : 0;
-        const meta = {
-          ...(ch.meta || {}),
-          summary: document.querySelector('#' + prefix + 'Summary')?.value.trim() || '',
-          goal: document.querySelector('#' + prefix + 'Goal')?.value.trim() || '',
-          hook: document.querySelector('#' + prefix + 'Hook')?.value.trim() || '',
-          status: document.querySelector('#' + prefix + 'Status')?.value || 'draft',
-          targetWords,
-          outlineMarkdown: document.querySelector('#' + prefix + 'Md')?.value || '',
-        };
-        const updated = C.revise(ch, { meta });
-        C.update([updated]);
-        if (C.syncEditorOld) C.syncEditorOld(updated);
-        C.toast('已保存章节细纲');
-        refreshOutlineUi(chId);
+        flushOutlineSave(chId, prefix, true);
         return true;
       }
       case 'st_beat_add': openBeatModal(d); return true;
@@ -1464,7 +1866,8 @@ window.InkStudio = (() => {
         const updated = C.revise(ch, { meta: { ...(ch.meta || {}), beats } });
         C.update([updated]);
         if (C.syncEditorOld) C.syncEditorOld(updated);
-        if (document.querySelector('#edOutline')) { C.closePop(); refreshOutlineUi(chId); }
+        if (document.querySelector('#edOutline') && outlineModalChId !== chId) { C.closePop(); refreshOutlineUi(chId); }
+        else if (document.querySelector('#edOutline')) { C.closePop(); refreshOutlineUi(chId); }
         else openChapterOutlineModal(chId);
         C.toast(bid ? '已更新细纲节拍' : '已添加细纲节拍');
         return true;
@@ -1904,6 +2307,8 @@ window.InkStudio = (() => {
     worlds, activeWorld, isSharedRecord, worldName, scopedRecords,
     universeBanner, renderStoryTree, renderForeshadow, renderForeshadowList, renderRelGraph, renderCanvas,
     renderEditorOutline, openChapterOutlineModal, updateBanner, renderUpdateCard,
+    outlineChapterFor, chapterHasOutline, syncOutlineForEditor, flushOutlineSave,
+    updateOutlineLiveWords, refreshOpenOutline,
     roleAvatar, renderRoleMediaBar, handlePickedImage,
     handleAction, importCanvasFile, openUniverseManager,
     getTreeMode: () => treeMode,

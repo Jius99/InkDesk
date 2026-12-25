@@ -69,9 +69,9 @@ final class Updater {
     static String currentVersion(Context c) {
         try {
             PackageInfo info = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
-            return info.versionName != null ? info.versionName : "1.3.1";
+            return info.versionName != null ? info.versionName : "1.3.2";
         } catch (Exception e) {
-            return "1.3.1";
+            return "1.3.2";
         }
     }
 

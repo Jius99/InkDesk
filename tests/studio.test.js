@@ -454,11 +454,14 @@ test('桌面端与手机端工坊 E2E 交互（共享世界观、卷章场景树
   await page.locator('[data-a="done"]').click();
   await page.locator('.tree-scene', { hasText: '修车铺夜谈' }).waitFor();
 
-  // 1.5 章节细纲：独立细纲弹窗 + 节拍勾选 + 编辑器分栏细纲
+  // 1.5 章节细纲：宽屏双栏长细纲 + 自动保存 + 快捷插入 + 正文自动展开对照 + 场景可见所属章细纲
   await page.locator('[data-a="st_ch_outline"]').click();
+  await page.locator('#modal.outline-modal').waitFor();
   await page.locator('#moOutSummary').fill('雨夜旧城开场');
   await page.locator('#moOutTarget').fill('3000');
-  await page.locator('[data-a="st_outline_save"]').click();
+  await page.locator('.out-chip', { hasText: '+ 起' }).click();
+  await page.locator('#moOutMd').fill('### 【起】雨夜惊变\n- 修车铺门外传来急促脚步\n> 伏笔：怀表倒转');
+  // 不点任何手动保存按钮，直接添加节拍并打开正文对照写作，验证自动保存不丢字
   await page.locator('[data-a="st_beat_add"]').click();
   await page.locator('#btTitle').fill('起·风铃响动');
   await page.locator('#btSummary').fill('修车铺门口出现来客');
@@ -466,11 +469,21 @@ test('桌面端与手机端工坊 E2E 交互（共享世界观、卷章场景树
   await page.locator('.beat-item', { hasText: '起·风铃响动' }).waitFor();
   await page.locator('.beat-chk').click();
   await page.locator('.beat-item.done').waitFor();
-  await page.locator('#modal [data-a="edit"]').click();
-  await page.locator('[data-a="st_ed_outline"]').click();
+  // 点「打开正文对照写作」后，细纲栏应自动展开并直接渲染长细纲与节拍
+  await page.locator('#modal [data-a="st_out_write"]').click();
+  await page.locator('#edOutline .out-md-view', { hasText: '修车铺门外传来急促脚步' }).waitFor();
   await page.locator('#edOutline', { hasText: '起·风铃响动' }).waitFor();
+  // 切换侧栏到「长细纲」直接编辑并切回「对照」验证实时自动保存
+  await page.locator('#edOutline .ed-out-seg [data-a="st_ed_out_tab"][data-id="long"]').click();
+  await page.locator('#edOutMd').fill('### 【起】雨夜惊变\n- 修车铺门外传来急促脚步\n- 门铃连响三声');
+  await page.locator('#edOutline .ed-out-seg [data-a="st_ed_out_tab"][data-id="read"]').click();
+  await page.locator('#edOutline .out-md-view', { hasText: '门铃连响三声' }).waitFor();
   await page.locator('[data-a="done"]').click();
   await page.locator('.ch-outline-strip', { hasText: '1/1 节拍' }).waitFor();
+  // 打开该章节下的「场景」正文时，同样自动展示所属章节细纲
+  await page.locator('.tree-scene .scene-main', { hasText: '修车铺夜谈' }).click();
+  await page.locator('#edOutline .out-md-view', { hasText: '门铃连响三声' }).waitFor();
+  await page.locator('[data-a="done"]').click();
 
   // 2. 跨书共享世界观
   await page.locator('.side [data-a="nav"][data-id="lore"]').click();
@@ -528,7 +541,7 @@ test('桌面端与手机端工坊 E2E 交互（共享世界观、卷章场景树
   await page.locator('[data-a="st_cv_node_save"]').click();
   assert.equal(await page.locator('.cv-node').count(), 2);
 
-  // 验证手机端（360px）全部新视图与更新页零横向溢出
+  // 验证手机端（360px）全部新视图、编辑器置顶细纲与更新页零横向溢出
   await page.setViewportSize({ width: 360, height: 780 });
   for (const target of ['chapter', 'foreshadow', 'relgraph', 'canvas', 'lore', 'sync']) {
     await page.evaluate(p => document.querySelector('.side [data-a="nav"][data-id="' + p + '"]')?.click(), target);
@@ -536,5 +549,17 @@ test('桌面端与手机端工坊 E2E 交互（共享世界观、卷章场景树
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(overflow <= 1, target + ' 手机端存在横向溢出 ' + overflow + 'px');
   }
+  // 手机端打开带细纲的章节正文：细纲须自动置顶于正文上方，避免软键盘遮挡，且零横向溢出
+  await page.evaluate(() => document.querySelector('.side [data-a="nav"][data-id="chapter"]')?.click());
+  await page.locator('.tree-ch [data-a="edit"]', { hasText: '第一章 初遇' }).click();
+  await page.locator('#edOutline .out-md-view', { hasText: '门铃连响三声' }).waitFor();
+  const mobGeo = await page.evaluate(() => {
+    const o = document.querySelector('#edOutline').getBoundingClientRect();
+    const b = document.querySelector('#body').getBoundingClientRect();
+    return { oTop: o.top, oBottom: o.bottom, bTop: b.top, overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+  });
+  assert.ok(mobGeo.oTop < mobGeo.bTop, '手机端细纲应置顶在正文上方');
+  assert.ok(mobGeo.overflow <= 1, '手机端分栏编辑器存在横向溢出 ' + mobGeo.overflow + 'px');
+  await page.locator('[data-a="done"]').click();
   assert.deepEqual(errs, [], '页面存在运行时错误');
 });

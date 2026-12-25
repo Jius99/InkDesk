@@ -48,7 +48,14 @@ const when=t=>!t?'尚未同步':(day(t,true)===day(Date.now(),true)?'今天':day
 const tagLabel={chapter:'分卷',role:'身份/阵营',lore:'分类',event:'故事时间',idea:'标签',world:'题材标签',volume:'分卷状态',scene:'视角/标签',foreshadow:'伏笔分类',relation:'关系分类',canvas:'画布分类'};
 function toast(t){clearTimeout(toastTime);$('#toast').textContent=t;$('#toast').hidden=false;toastTime=setTimeout(()=>$('#toast').hidden=true,3100)}
 function pop(t,body,cls=''){$('#modal').className=cls;$('#modal').innerHTML=`<div class="row between"><h2>${t}</h2>${ib('close','关闭','X')}</div>${body}`;$('#overlay').hidden=false}
-const closePop=()=>{$('#overlay').hidden=true;$('#modal').innerHTML=''};
+function closePop(silent=false){
+  const hadOutline=!!$('#modal.outline-modal');
+  if(window.InkStudio?.flushOutlineSave)InkStudio.flushOutlineSave();
+  $('#overlay').hidden=true;$('#modal').innerHTML='';
+  if(silent||!hadOutline)return;
+  if(editing&&window.InkStudio?.refreshOpenOutline)InkStudio.refreshOpenOutline(editing);
+  else if(!editing&&page==='chapter')render();
+}
 function failed(msg){toast(msg||'未能保存，请先导出备份');savingErr=true;saveHint()}
 async function api(route,value={}){
   const r=await fetch('/api/'+route,{method:'POST',headers:{'Content-Type':'application/json','X-InkDesk-Client':'1'},body:JSON.stringify(value)});
@@ -322,8 +329,8 @@ function start(type,from,body='',title=''){
   if(from||body)saveEdit(true);
 }
 let pendingText=null, blank=null;
-function openEditor(r){
-  closePop();editing=r.id;editorOld=r;blank=find(r.id)?null:r;prevPage=page;
+function openEditor(r,opts={}){
+  closePop(true);editing=r.id;editorOld=r;blank=find(r.id)?null:r;prevPage=page;
   const k=kinds[r.type]||['记录','FileText','记录'];
   const ownerHtml=r.type==='world'?`<select id="owner" aria-label="所属范围"><option value="">跨书共享世界观</option></select>`
     :`<select id="owner" aria-label="所属作品">${options(r.bookId,r.type==='idea',sharedKinds.has(r.type))}</select>`;
@@ -334,11 +341,15 @@ function openEditor(r){
     <select id="scEdSt" aria-label="场景状态">${Object.entries(InkStudio.SCENE_STATUS).map(([sk,sv])=>`<option value="${sk}" ${(sm.status||'draft')===sk?'selected':''}>${sv}</option>`).join('')}</select>
     <input id="scEdConf" placeholder="目标与核心冲突" value="${esc(sm.conflict||'')}">
   </div>`:'';
-  const splitOut=r.type==='chapter'&&window.InkStudio?InkStudio.renderEditorOutline(r):'';
+  const outCh=window.InkStudio?InkStudio.outlineChapterFor(r):null;
+  if(outCh&&!opts.keepOutlineState)InkStudio.syncOutlineForEditor(r);
+  const splitOut=outCh&&window.InkStudio?InkStudio.renderEditorOutline(r):'';
+  const hasOutData=outCh&&window.InkStudio?InkStudio.chapterHasOutline(outCh):false;
+  const outOpen=!!splitOut;
   const roleMedia=r.type==='role'&&window.InkStudio?InkStudio.renderRoleMediaBar(r):'';
   $('#app').innerHTML=`<div class="edit"><div class="editbar">
   ${btn('back','返回','ChevronLeft','plain')}<span id="hint">${blank?'新建'+k[2]:'已保存到本机'}</span><div class="grow"></div>
-  ${r.type==='chapter'?btn('st_ed_outline','细纲','List',window.InkStudio?.isEditorOutlineOpen()?'soft':'plain'):''}
+  ${outCh?btn('st_ed_outline',hasOutData&&!outOpen?'细纲 · 有内容':'细纲','ScrollText',outOpen?'soft':(hasOutData?'soft out-has-btn':'plain')):''}
   ${ib('textsize','调整字号','BookType')}${ib('exportOne','导出为文本','Download')}${btn('done','完成','Check','solid')}</div>
   <div class="edit-split ${splitOut?'has-outline':''}">
   <div class="paper"><div class="row topfields"><span class="kind">${icon(k[1],16)}${k[2]}</span>
@@ -368,6 +379,7 @@ function saveEdit(force=false){
   blank=null;update([fresh]);editorOld=fresh;
 }
 function finish(done=false){
+  if(window.InkStudio?.flushOutlineSave)InkStudio.flushOutlineSave();
   saveEdit(done&&!!($('#title').value||$('#body').value));editing=null;editorOld=null;blank=null;
   page=prevPage;render();
 }
@@ -746,7 +758,10 @@ document.addEventListener('input',e=>{
   if(id==='libraryQuery')showMatches();
   if(id==='quick'){try{ls.draft=e.target.value}catch{toast('草稿过长，请点记下')}}
   if(['owner','body','detail','title','scEdPov','scEdLoc','scEdSt','scEdConf'].includes(id)){
-    if($('#words'))$('#words').textContent=words($('#body').value)+' 字';if($('#hint'))$('#hint').textContent='正在编辑…';clearTimeout(timer);timer=setTimeout(()=>saveEdit(),420);
+    const wc=words($('#body').value);
+    if($('#words'))$('#words').textContent=wc+' 字';
+    if(id==='body'&&window.InkStudio?.updateOutlineLiveWords)InkStudio.updateOutlineLiveWords(editorOld,wc);
+    if($('#hint'))$('#hint').textContent='正在编辑…';clearTimeout(timer);timer=setTimeout(()=>saveEdit(),420);
   }
 });
 $('#importer').onchange=async e=>{
@@ -777,7 +792,7 @@ window.wakeInk=()=>{
   }
   lastTry=0;poll();
 };
-window.pauseInk=()=>{saveEdit();flush()};
+window.pauseInk=()=>{if(window.InkStudio?.flushOutlineSave)InkStudio.flushOutlineSave();saveEdit();flush()};
 document.addEventListener('visibilitychange',()=>document.hidden?pauseInk():wakeInk());
 window.addEventListener('pagehide',pauseInk);
 document.addEventListener('keydown',e=>{
