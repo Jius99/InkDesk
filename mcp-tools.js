@@ -1,0 +1,77 @@
+'use strict';
+
+// The same registry powers offline discovery in mcp.js and validation on the live desktop.
+const version='1.1.0';
+const registry=new Map();
+const validate=(value,schema,field)=>{
+  const {type}=schema;
+  const fail=detail=>{throw Error(field+' '+detail)};
+  if(type==='object'){
+    if(!value||typeof value!=='object'||Array.isArray(value))fail('必须是对象');
+    for(const k of schema.required||[])if(!Object.hasOwn(value,k))fail('缺少参数 '+k);
+    for(const k of Object.keys(value)){
+      if(!Object.hasOwn(schema.properties,k))fail('不接受参数 '+k.slice(0,80));
+      validate(value[k],schema.properties[k],k);
+    }
+  }else if(type==='array'){
+    if(!Array.isArray(value)||value.length<schema.minItems||value.length>schema.maxItems)fail('列表长度不正确');
+    value.forEach((v,i)=>validate(v,schema.items,field+'['+i+']'));
+  }else if(type==='integer'||type==='number'){
+    if(!Number.isFinite(value)||(type==='integer'&&!Number.isSafeInteger(value))||
+      value<schema.minimum||value>schema.maximum)fail('数值类型或范围不正确');
+  }else if(type==='string'){
+    if(typeof value!=='string'||!value.isWellFormed())fail('必须是有效字符串');
+    if(value.length>schema.maxLength||value.length<schema.minLength)fail('文字长度不符合要求');
+  }else if(typeof value!==type)fail('类型错误，应为 '+type);
+  if(schema.enum&&!schema.enum.includes(value))fail('只能是 '+schema.enum.join(', '));
+};
+function add(name,description,properties,required,handler,mode){
+  if(registry.has(name))throw Error('Duplicate tool '+name);
+  const inputSchema={type:'object',properties,required,additionalProperties:false};
+  const annotations={readOnlyHint:mode==='read',destructiveHint:mode==='destructive'||name==='content_write'||
+    name==='content_replace'||name.endsWith('_update'),openWorldHint:false,idempotentHint:mode==='read'};
+  registry.set(name,{spec:{name,description,inputSchema,annotations},handler,mode});
+}
+require('./mcp-records')(add);
+require('./mcp-files')(add);
+
+function status(ctx){
+  const {on,addresses,paired,lastSync,until,error}=ctx.state();
+  return {on,addresses,paired,lastSync,waiting:until>Date.now(),error};
+}
+async function lan(ctx,action,code){
+  await ctx.lan({action,code});
+  const s=status(ctx);
+  if(s.error)throw Error(s.error);
+  return s;
+}
+add('inkdesk_status','查看拾墨版本、工具数、书库版本标识与记录总数。',{},[],(_,c)=>({
+  version,tools:registry.size,stamp:c.state().stamp,records:c.records.length,agent:c.state().mcp.name
+}),'read');
+add('agent_introduce','在本机同步页显示当前 Agent 的名称。不会调用任何模型。',
+  {name:{type:'string',minLength:1,maxLength:64}},['name'],({name},c)=>c.identify(name),'write');
+add('sync_status','查看局域网监听、配对、电脑地址和最近同步时间。仅手机可主动发起书库同步。',{},[],(_,c)=>status(c),'read');
+add('sync_set_enabled','开启或关闭电脑局域网同步服务，保留已配对设备。仅在用户要求时修改。',
+  {enabled:{type:'boolean'}},['enabled'],({enabled},c)=>lan(c,enabled?'on':'off'),'write');
+add('pairing_start','打开三分钟配对窗口并返回电脑地址。需要用户在自己的手机上申请并核对配对码。',{},[],
+  (_,c)=>lan(c,'pair'),'write');
+add('pairing_cancel','取消本次手机配对申请，保留之前已配对的设备。',{},[],(_,c)=>lan(c,'reject'),'write');
+add('pairing_confirm','确认用户手机显示的 8 位配对码。允许该设备同步全部书库，替换原配对。须由用户核对并明确授权。',
+  {code:{type:'string',minLength:8,maxLength:8}},['code'],({code},c)=>lan(c,'accept',code.toUpperCase()),'destructive');
+add('sync_unpair','解除电脑与当前手机的配对。两端本机书库不删除。',{},[],(_,c)=>lan(c,'forget'),'destructive');
+
+function tools(readOnly=false){
+  return [...registry.values()].filter(t=>!readOnly||t.mode==='read').map(t=>t.spec);
+}
+function check(name,args,readOnly=false){
+  const t=registry.get(name);
+  if(!t)throw Error('没有这个拾墨工具');
+  if(readOnly&&t.mode!=='read')throw Error('当前连接为只读，写入已禁用');
+  validate(args,t.spec.inputSchema,'arguments');
+  return t;
+}
+function call(name,args,ctx){
+  const {handler}=check(name,args);
+  return handler(args,ctx);
+}
+module.exports={version,tools,check,call};

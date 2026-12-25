@@ -19,7 +19,7 @@ const clock=t=>new Date(t).toTimeString().slice(0,5);
 const when=t=>!t?'尚未同步':(day(t,true)===day(Date.now(),true)?'今天':day(t))+' '+clock(t);
 const tagLabel={chapter:'分卷',role:'身份',lore:'分类',event:'故事时间',idea:'标签'};
 function toast(t){clearTimeout(toastTime);$('#toast').textContent=t;$('#toast').hidden=false;toastTime=setTimeout(()=>$('#toast').hidden=true,3100)}
-function pop(t,body){$('#modal').innerHTML=`<div class="row between"><h2>${t}</h2>${ib('close','关闭','X')}</div>${body}`;$('#overlay').hidden=false}
+function pop(t,body,cls=''){$('#modal').className=cls;$('#modal').innerHTML=`<div class="row between"><h2>${t}</h2>${ib('close','关闭','X')}</div>${body}`;$('#overlay').hidden=false}
 const closePop=()=>{$('#overlay').hidden=true;$('#modal').innerHTML=''};
 function failed(msg){toast(msg||'未能保存，请先导出备份');savingErr=true;saveHint()}
 async function api(route,value={}){
@@ -41,6 +41,7 @@ function refreshRows(data){
   items=Array.from(map.values());stamp=data.stamp;
   if(data.state)state=data.state;
   if(!active()&&selected)setBook('');
+  if($('#libraryQuery'))showMatches();
 }
 function cache(){
   if(isPhone&&!savingErr&&pending.size)return;
@@ -142,6 +143,72 @@ function viewList(){
     ${page==='chapter'?`<div class="count">${words(r.body)} 字</div>`:''}</article>`;
   }).join('');
 }
+// Both desktop and WebView search the current local library, including unsynced drafts.
+function searchLibrary(){
+  pop('全库搜索',`<label class="search libraryField">${icon('Search')}
+    <input id="libraryQuery" type="search" aria-label="全库关键词" placeholder="搜索书名、正文、人物或设定…" value="${esc(query)}" autocomplete="off"></label>
+    <div id="libraryCount" role="status"></div><div id="libraryResults"></div>`,'finder');
+  showMatches();
+  $('#libraryQuery').focus();
+  $('#libraryQuery').select();
+}
+function highlight(text,term){
+  const index=text.toLowerCase().indexOf(term);
+  if(index<0)return esc(text);
+  return esc(text.slice(0,index))+'<mark>'+esc(text.slice(index,index+term.length))+'</mark>'+esc(text.slice(index+term.length));
+}
+function showMatches(limit=40){
+  const field=$('#libraryQuery');
+  if(!field)return;
+  const term=field.value.trim().toLowerCase(), results=$('#libraryResults'), count=$('#libraryCount');
+  if(!term){
+    count.textContent='查找所有作品、灵感、章节、人物、设定和时间线';
+    results.innerHTML='';
+    return;
+  }
+  const booksById=new Map(items.filter(r=>r.type==='book').map(r=>[r.id,r]));
+  const hits=items.filter(r=>!r.deleted&&!booksById.get(r.bookId)?.deleted&&
+    [r.title,r.tag,r.body].some(s=>s.toLowerCase().includes(term))).sort((a,b)=>b.updated-a.updated);
+  count.textContent=hits.length?'找到 '+hits.length+' 条结果':'没有找到相关内容，换个关键词试试';
+  if(limit===40)results.scrollTop=0;
+  results.innerHTML=hits.slice(0,limit).map(r=>{
+    const owner=r.type==='book'?'查看章节':booksById.get(r.bookId)?.title||'未归入作品';
+    const at=r.body.toLowerCase().indexOf(term), from=Math.max(0,at-35);
+    const end=from+Math.max(100,term.length+65);
+    const context=r.body.slice(from,end);
+    return `<button data-a="jump" data-id="${esc(r.id)}" class="hit">
+      <span class="row">${icon(kinds[r.type][1],15)}${kinds[r.type][2]}${r.archived?' · 已归档':''}<span class="hitBook">${esc(owner)}</span>${icon('ChevronRight',15)}</span>
+      ${r.title?`<b>${highlight(r.title,term)}</b>`:''}
+      ${r.tag?`<small>${highlight(r.tag,term)}</small>`:''}
+      ${context?`<span>${from?'…':''}${highlight(context,term)}${end<r.body.length?'…':''}</span>`:''}
+    </button>`;
+  }).join('')+(hits.length>limit?btn('moreHits','显示更多','ChevronDown','soft wide',limit+40):'');
+}
+function jumpToMatch(r){
+  if(!r||r.deleted||find(r.bookId)?.deleted){showMatches();return toast('这条记录已移入回收站')}
+  if(r.type==='book'){setBook(r.id);return go('chapter')}
+  const term=$('#libraryQuery').value.trim().toLowerCase();
+  setBook(r.bookId);page=r.type;archived=r.archived;filter='';query='';
+  openEditor(r);
+  for(const id of ['#body','#title','#detail']){
+    const el=$(id), at=el.value.toLowerCase().indexOf(term);
+    if(at>=0){
+      el.focus();el.setSelectionRange(at,at+term.length);
+      // setSelectionRange does not scroll a textarea in Chromium. Measure wrapped lines
+      // at the same content width without replacing or temporarily editing the draft.
+      if(id==='#body'&&el.scrollHeight>el.clientHeight){
+        const probe=document.createElement('textarea'), css=getComputedStyle(el);
+        probe.style.cssText='position:fixed;visibility:hidden;height:0;overflow:hidden';
+        probe.style.width=el.clientWidth+'px';probe.style.font=css.font;
+        probe.style.padding=css.padding;probe.value=el.value.slice(0,at);
+        document.body.append(probe);
+        el.scrollTop=probe.scrollHeight-parseFloat(css.paddingBottom)-el.clientHeight/2;
+        probe.remove();
+      }
+      break;
+    }
+  }
+}
 function render(){
   if(editing)return;
   const isIdea=page==='idea', rows=byBook();
@@ -151,13 +218,17 @@ function render(){
   <button data-a="books" class="mobileBook"><span>${bookTitle()}</span>${icon('ChevronDown',15)}</button>
   ${isIdea?`<div class="date">${icon('CalendarDays',16)} ${day(d)}　星期${weekday}</div>`:page==='sync'||page==='trash'?'':btn('new','新建'+kinds[page][2],'Plus','solid',page)}
   </header>
-  ${page==='sync'?'<div id="device"></div>':`${isIdea&&!archived?authorBox():''}
+  ${page==='sync'?syncView():`${isIdea&&!archived?authorBox():''}
   <div class="tools">${isIdea?`<div class="switch">${btn('recent','最近记录','',''+(!archived?'on':''))}${btn('arch','已归档','',archived?'on':'')}</div>`:''}
   ${filter?btn('filt',esc(filter),'X','chip chosen',filter):''}
   <label class="search">${icon('Search',16)}<input id="q" placeholder="搜索${kinds[page][2]||'内容'}" value="${esc(query)}"></label>
+  ${page==='trash'?'':'<button data-a="searchAll" class="searchAll" aria-label="全库搜索" title="全库搜索">'+icon('LibraryBig',16)+'全库<span>搜索</span></button>'}
   ${['chapter','event'].includes(page)&&rows.some(r=>r.type===page)?ib('sort','调整顺序','ListFilter'):''}</div><div id="list">${viewList()}</div>`}
   </div>${page==='sync'?'':dashboard(rows)}</div></main>`;
-  if(page==='sync')drawDevice();
+  if(page==='sync'){
+    drawDevice();
+    if(!isPhone&&state.mcp)loadSnapshots();
+  }
 }
 
 
@@ -228,8 +299,101 @@ function sortMenu(){
   pop('调整顺序',`<div class="choices">${rows.map((r,n)=>`<div class="row sortrow"><span>${esc(r.title||r.body.slice(0,14)||'未命名')}</span>
   ${n?ib('up','上移','ArrowUp',r.id):'<i></i>'}${n<rows.length-1?ib('downrow','下移','ArrowUp',r.id):'<i></i>'}</div>`).join('')}</div>${btn('close','完成','Check','solid wide')}`);
 }
+function syncView(){
+  const device='<div id="device"></div>';
+  if(isPhone)return device;
+  if(!state.mcp)return '<section class="card"><h2>Agent 接口 · MCP</h2><p>请先从系统托盘退出旧版拾墨，再启动新版电脑端。</p></section>'+device;
+  return `<section class="card agentCard">
+    <h2>${icon('Link2',22)}Agent 接口 · MCP<span class="dot">仅限本机 · stdio</span></h2>
+    <div id="agentInfo"></div>
+    <p>请保持新版拾墨在电脑上运行。退出托盘后，Agent 将无法读写书库。手机上的修改会在同步到电脑后更新。</p>
+    <div class="row wrap">${btn('copyMcp','复制 MCP 配置 JSON','Copy','solid','config')}${btn('copyMcp','复制 Codex 注册命令','Monitor','soft','command')}</div>
+  </section>${device}
+  <section class="card snapshots">
+    <div class="row between wrap"><h2>${icon('History',21)}本机快照</h2>${btn('newSnapshot','创建整库快照','Plus','soft')}</div>
+    <p>在大改前保存一份书库，包含归档和回收站。恢复时会新增副本，保留现有书稿。</p>
+    <div class="row between"><small id="snapshotCount">正在读取快照…</small>${ib('refreshSnapshots','刷新快照列表','RefreshCw')}</div>
+    <div id="snapshotRows"></div>
+  </section>`;
+}
+function showAgent(){
+  const info=$('#agentInfo'), m=state.mcp;
+  if(!info||!m||isPhone)return;
+  const seen=m.lastSeen?day(m.lastSeen,true)+' '+clock(m.lastSeen):'';
+  const html=`<span>最近连接</span><strong>${esc(m.name||'暂无记录')}</strong><time>${seen}</time><span class="toolCount">${esc(m.tools)} 个工具</span>`;
+  if(info.innerHTML!==html)info.innerHTML=html;
+}
+async function copyMcp(kind){
+  if(isPhone)return;
+  const {config,command}=await api('mcp/config');
+  const json=kind==='config', text=json?JSON.stringify(config,null,2):command;
+  const name=json?'MCP 配置 JSON':'Codex 注册命令';
+  try{
+    await navigator.clipboard.writeText(text);
+    toast('已复制 '+name);
+  }catch{
+    pop(name,`<p>浏览器未允许自动复制，请手动复制下方内容。</p><textarea id="copyText" readonly rows="8">${esc(text)}</textarea>`);
+    $('#copyText').select();
+  }
+}
+
+let snapshotPage=[], snapshotRequest=0, snapshotBusy=false;
+const snapshotCall=(name,args)=>api('mcp/call',{name,arguments:args});
+const snapshotTitle=r=>r.label||'手动快照';
+const snapshotMeta=r=>[day(r.createdAt,true)+' '+clock(r.createdAt),r.bookId?r.bookTitle||'单部作品':'整库',r.count+' 条记录'].join(' · ');
+async function loadSnapshots(offset=0){
+  const area=$('#snapshotRows');
+  if(isPhone||!area)return;
+  const request=++snapshotRequest, limit=5;
+  try{
+    const {snapshots,total}=await snapshotCall('snapshots_list',{offset,limit});
+    if(!area.isConnected||request!==snapshotRequest)return;
+    snapshotPage=snapshots;
+    $('#snapshotCount').textContent=total?'共 '+total+' 份快照':'暂无本机快照';
+    area.innerHTML=snapshots.map(r=>`<div class="row between snapshot">
+      <div><b>${esc(snapshotTitle(r))}</b><small>${esc(snapshotMeta(r))}</small></div>
+      ${btn('restoreSnapshot','恢复为副本','RotateCcw','link',r.snapshotId)}
+    </div>`).join('')+(total>limit?`<div class="row end paging">
+      ${offset?btn('snapshotPage','上一页','ChevronLeft','link',offset-limit):''}
+      <small>${1+Math.floor(offset/limit)} / ${Math.ceil(total/limit)}</small>
+      ${offset+limit<total?btn('snapshotPage','下一页','ChevronRight','link',offset+limit):''}
+    </div>`:'');
+  }catch(e){
+    if(area.isConnected&&request===snapshotRequest)$('#snapshotCount').textContent='无法读取快照，请刷新重试。'+e.message;
+  }
+}
+function snapshotPrompt(id){
+  if(isPhone||snapshotBusy)return;
+  if(!id){
+    pop('创建整库快照',`<label class="field">快照名称<input id="snapshotName" placeholder="例如，第一卷修订前" maxlength="80" autocomplete="off"></label>
+      <div class="row end">${btn('close','取消','','plain')}${btn('saveSnapshot','创建快照','Save','solid')}</div>`);
+    $('#snapshotName').focus();
+    return;
+  }
+  const shot=snapshotPage.find(r=>r.snapshotId===id);
+  if(!shot)return toast('请刷新快照列表');
+  pop('确认恢复为副本？',`<div class="snapshot"><b>${esc(snapshotTitle(shot))}</b><small>${esc(snapshotMeta(shot))}</small></div>
+    <p>将新增 ${shot.count} 条记录，保留现有内容。重复恢复会再创建一份副本。</p>
+    <div class="row end">${btn('close','取消','','plain')}${btn('saveSnapshot','确认恢复副本','RotateCcw','solid',id)}</div>`);
+}
+async function saveSnapshot(id){
+  if(isPhone||snapshotBusy)return;
+  if(savingErr||pending.size||posting)return toast('请等待书稿保存完成后再试');
+  const button=$('#modal [data-a=saveSnapshot]');
+  if(!button)return;
+  snapshotBusy=true;button.disabled=true;
+  try{
+    const result=id?await snapshotCall('snapshot_restore',{snapshotId:id})
+      :await snapshotCall('snapshot_create',{label:$('#snapshotName').value.trim()});
+    if(button.isConnected)closePop();
+    toast(id?'已恢复为副本，新增 '+result.count+' 条记录':'已创建整库快照');
+    if(id)poll();
+    loadSnapshots();
+  }finally{snapshotBusy=false;button.disabled=false}
+}
 function drawDevice(){
   if(!$('#device'))return;
+  showAgent();
   const s=state, waiting=s.until>Date.now(),paired=s.paired;
   const label=(v,t)=>`<div class="pair"><b>${t}</b><code>${esc(v)}</code></div>`;
   const doLan=(a,t,cls='solid',i='')=>btn('lan',t,i,cls,a);
@@ -271,6 +435,7 @@ window.syncDone=s=>{
   if(page==='sync')drawDevice();else if(before!==stamp&&!editing)refreshList();
 };
 function refreshList(){
+  if(page==='sync'){if(!$('#ip:focus'))drawDevice();return}
   if($('#quick:focus')||$('#q:focus')){
     if($('#list'))$('#list').innerHTML=viewList();
   }else render();
@@ -333,6 +498,13 @@ window.importInk=(s,name='')=>{
 async function act(a,d){
   const r=find(d);
   switch(a){
+    case 'searchAll':return searchLibrary();
+    case 'moreHits':return showMatches(Number(d));
+    case 'jump':return jumpToMatch(r);
+    case 'copyMcp':return copyMcp(d);
+    case 'newSnapshot':case 'restoreSnapshot':return snapshotPrompt(d);
+    case 'refreshSnapshots':case 'snapshotPage':return loadSnapshots(Number(d));
+    case 'saveSnapshot':return saveSnapshot(d);
     case 'nav':return go(d);
     case 'more':return pop('创作资料',`<div class="choices">${['role','lore','event','trash'].map(p=>btn('nav',kinds[p][0],kinds[p][1],'choice',p)).join('')}${btn('books','管理作品','LibraryBig','choice')}</div>`);
     case 'close':return closePop();
@@ -405,6 +577,7 @@ document.addEventListener('click',e=>{
 document.addEventListener('input',e=>{
   const id=e.target.id;
   if(id==='q'){query=e.target.value;$('#list').innerHTML=viewList()}
+  if(id==='libraryQuery')showMatches();
   if(id==='quick'){try{ls.draft=e.target.value}catch{toast('草稿过长，请点记下')}}
   if(['owner','body','detail','title'].includes(id)){
     $('#words').textContent=words($('#body').value)+' 字';$('#hint').textContent='正在编辑…';clearTimeout(timer);timer=setTimeout(()=>saveEdit(),420);
@@ -434,6 +607,9 @@ window.addEventListener('pagehide',pauseInk);
 document.addEventListener('keydown',e=>{
   if(e.isComposing)return;
   if(e.key==='Escape')backInk();
+  if(e.key==='Enter'&&e.target.id==='snapshotName'){e.preventDefault();$('#modal [data-a=saveSnapshot]')?.click()}
+  if(e.key==='Enter'&&e.target.id==='libraryQuery'){e.preventDefault();$('#libraryResults .hit')?.click()}
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!editing&&$('#overlay').hidden){e.preventDefault();searchLibrary()}
   if(e.key==='Enter'&&e.target.id==='name'){e.preventDefault();$('#modal [data-a=savebook]').click()}
   if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&e.target.id==='quick'){e.preventDefault();act('capture','')}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();pauseInk();saveHint()}

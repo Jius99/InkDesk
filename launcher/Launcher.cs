@@ -13,7 +13,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("拾墨")]
 [assembly: AssemblyDescription("拾墨 · 本地写作台")]
 [assembly: AssemblyProduct("拾墨")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 namespace InkDesk
 {

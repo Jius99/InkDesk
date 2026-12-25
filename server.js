@@ -3,6 +3,7 @@ const fs=require('node:fs'), path=require('node:path'), os=require('node:os');
 const http=require('node:http'), https=require('node:https'), tls=require('node:tls');
 const {randomBytes,createHash}=require('node:crypto'), {execFileSync}=require('node:child_process');
 const {merge}=require('./merge');
+const mcp=require('./mcp-tools');
 const home=process.env.INKDESK_HOME||path.join(process.env.LOCALAPPDATA||os.homedir(),'InkDesk');
 const dir=path.join(home,'data'), data=path.join(dir,'library.json'), cfg=path.join(home,'devices.json');
 const port=+(process.env.INKDESK_PORT||43761), lanPort=port+1;
@@ -40,6 +41,7 @@ function storeChanges(changes){
   }
   if(!changes.length)return [];
   const {records,conflicts}=merge(db.records,changes);
+  if(records.length>100000)bad('书库记录总数超过 10 万，请先导出备份');
   const next={version:1,stamp:rnd(),records}, buf=JSON.stringify(next);
   if(Buffer.byteLength(buf)>max)bad('书库超过 48 MB，请先导出备份');
   backup();
@@ -54,12 +56,19 @@ async function body(req){
   try{return JSON.parse(Buffer.concat(parts).toString())}catch{bad('无法读取数据')}
 }
 let lan=null, pin='', pair=null, until=0, lastSync=0, lanError='';
+const agent={name:'',lastSeen:0,tools:mcp.tools().length};
+function identify(name){
+  const short=typeof name==='string'?name.replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,64):'';
+  if(!short)bad('请填写 Agent 名称');
+  agent.name=short;agent.lastSeen=Date.now();
+  return {...agent};
+}
 const saveCfg=()=>atomic(cfg,JSON.stringify(settings));
 const isLocal=ip=>/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)||
    (process.env.INKDESK_LOOPBACK_TEST==='1'&&ip==='127.0.0.1');
 function state(){
   const addresses=Object.values(os.networkInterfaces()).flat().filter(a=>a.family==='IPv4'&&!a.internal&&isLocal(a.address)).map(a=>a.address);
-  return {on:!!lan?.listening,addresses,paired:!!settings.token,until,code:pair&&until>Date.now()?pair.code:'',lastSync,error:lanError,stamp:db.stamp};
+  return {on:!!lan?.listening,addresses,paired:!!settings.token,until,code:pair&&until>Date.now()?pair.code:'',lastSync,error:lanError,stamp:db.stamp,mcp:{...agent}};
 }
 function handler(fn){return async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
@@ -106,6 +115,44 @@ function disable(){
   settings.on=false;saveCfg();until=0;pair=null;lanError='';
   if(lan){lan.close();lan.closeAllConnections();lan=null}
 }
+async function controlLan(input){
+  if(input.action==='off')disable();
+  else if(input.action==='on'||input.action==='pair'){
+    try{await enable()}catch{lanError='开启失败，请检查端口 '+lanPort+' 是否被占用，或系统是否支持证书生成。'}
+    if(input.action==='pair'&&lan?.listening){until=Date.now()+180000;pair=null}
+  }else if(input.action==='accept'&&pair&&input.code===pair.code&&Date.now()<until){
+    settings.token=pair.token;lastSync=0;pair=null;until=0;saveCfg();
+  }else if(input.action==='reject'){pair=null;until=0}
+  else if(input.action==='forget'){settings.token='';lastSync=0;pair=null;until=0;saveCfg()}
+  else bad('配对已过期或配对码不符，请重新核对');
+  return state();
+}
+function mcpConfig(){
+  const command=process.execPath, script=path.join(__dirname,'mcp.js');
+  const quote=s=>"'"+s.replaceAll("'","''")+"'";
+  return {config:{mcpServers:{inkdesk:{command,args:[script]}}},
+    command:'codex mcp add inkdesk -- '+quote(command)+' '+quote(script)};
+}
+function toolContext(){
+  const id=()=>randomBytes(12).toString('hex');
+  return {home,records:db.records,state,identify,lan:controlLan,id,
+    create(type,fields){
+      const now=Date.now();
+      return {title:'',body:'',tag:'',bookId:'',order:now,created:now,updated:now,
+        pinned:false,archived:false,deleted:false,...fields,type,id:id(),rev:id(),base:''};
+    },
+    edit(row,patch){return {...row,...patch,base:row.rev,rev:id(),updated:Date.now()}},
+    // All content handlers are synchronous. No second process writes library.json.
+    commit(changes){
+      const revisions=new Map(db.records.map(r=>[r.id,r.rev]));
+      for(const r of changes){
+        if((revisions.get(r.id)||'')!==r.base)bad('内容已变更，请重新读取',409);
+        revisions.set(r.id,r.rev);
+      }
+      storeChanges(changes);
+    }
+  };
+}
 const files={'/':'index.html','/app.js':'app.js','/app.css':'app.css','/icons.js':'icons.js','/icon.png':'icon.png'};
 const types={html:'text/html; charset=utf-8',css:'text/css',js:'text/javascript; charset=utf-8',png:'image/png'};
 const server=http.createServer(handler(async(req,res)=>{
@@ -123,24 +170,27 @@ const server=http.createServer(handler(async(req,res)=>{
   if(req.method!=='POST'||req.headers['x-inkdesk-client']!=='1')bad('仅限本机应用',403);
   const input=await body(req);
   switch(url){
+    case '/api/mcp/config':return reply(res,mcpConfig());
+    case '/api/mcp/call':{
+      if(!input||typeof input.name!=='string')bad('请指定工具名称');
+      if(req.headers.origin&&!['snapshots_list','snapshot_create','snapshot_restore'].includes(input.name))
+        bad('请通过本机 stdio 使用 Agent 工具',403);
+      if(!req.headers.origin&&input.client)identify(input.client);
+      try{
+        const result=await mcp.call(input.name,input.arguments===undefined?{}:input.arguments,toolContext());
+        return reply(res,result);
+      }catch(e){
+        if(e.code)throw e;
+        bad(e.message||'工具调用失败',e.status||400);
+      }
+    }
     case '/api/state':return reply(res,state());
     case '/api/load':return reply(res,{...db,state:state()});
     case '/api/save':{
       const conflicts=storeChanges(input.changes);
       return reply(res,{...db,conflicts,state:state()});
     }
-    case '/api/lan':{
-      if(input.action==='off')disable();
-      else if(input.action==='on'||input.action==='pair'){
-        try{await enable()}catch{lanError='开启失败，请检查端口 '+lanPort+' 是否被占用，或系统是否支持证书生成。'}
-        if(input.action==='pair'&&lan?.listening){until=Date.now()+180000;pair=null}
-      }else if(input.action==='accept'&&pair&&input.code===pair.code&&Date.now()<until){
-        settings.token=pair.token;lastSync=0;pair=null;until=0;saveCfg();
-      }else if(input.action==='reject'){pair=null;until=0}
-      else if(input.action==='forget'){settings.token='';lastSync=0;pair=null;until=0;saveCfg()}
-      else bad('配对已过期，请重新开始');
-      return reply(res,state());
-    }
+    case '/api/lan':return reply(res,await controlLan(input));
     default:bad('找不到页面',404);
   }
 }));
