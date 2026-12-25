@@ -1,4 +1,4 @@
-# 拾墨 1.2 的 MCP 接口
+# 拾墨 1.3 的 MCP 接口
 
 ## 接入
 
@@ -19,7 +19,7 @@
 }
 ```
 
-默认连接有 88 个工具。将 `"--read-only"` 作为 args 的第二项，则仅列出并允许 34 个查询工具，包括读取故事树、画布、人物关系图、伏笔、共享世界观、快照和拼书。只读开关只约束这条 MCP 连接。
+默认连接有 101 个工具。将 `"--read-only"` 作为 args 的第二项，则仅列出并允许 38 个查询工具，包括读取故事树、章节细纲、角色卡配图、画布、人物关系图、伏笔、共享世界观、GitHub 更新状态、快照和拼书。只读开关只约束这条 MCP 连接。
 
 拾墨不调用生成模型。外部 Agent 可以读取书稿及回收站，内容会进入该客户端的上下文。只应向可信客户端提供配置。全功能连接可改稿、导出、调整同步和配对。手机配对须人工核实两端的配对码，切勿同意陌生设备。
 
@@ -39,9 +39,10 @@
 | --- | --- |
 | 作品与目录 | `books_list`、`book_open`、`book_create`、`book_update`、`book_outline` |
 | 卷章场景树 | `story_tree`、`volumes_list`、`volume_create`、`volume_update`、`scenes_list`、`scene_read`、`scene_create`、`scene_update`、`scenes_reorder` |
+| 章节细纲 | `chapter_outline_read`、`chapter_outline_update`、`chapter_beat_upsert`、`chapter_beat_delete`、`chapter_beats_reorder`、`chapter_outline_to_scenes` |
 | 章节与正文 | `node_create`、`node_update`、`node_content_read`、`content_write`、`content_replace` |
 | 无限故事画布 | `canvases_list`、`canvas_read`、`canvas_create`、`canvas_update`、`canvas_node_upsert`、`canvas_node_delete`、`canvas_edge_upsert`、`canvas_edge_delete` |
-| 人物与关系图 | `roles_list`、`role_read`、`role_create`、`role_update`、`character_graph_get`、`relations_list`、`relation_create`、`relation_update`、`role_layout_update` |
+| 人物、配图与关系图 | `roles_list`、`role_read`、`role_create`、`role_update`、`role_images_list`、`role_image_add`、`role_image_update`、`character_graph_get`、`relations_list`、`relation_create`、`relation_update`、`role_layout_update` |
 | 伏笔追踪 | `foreshadows_list`、`foreshadow_read`、`foreshadow_create`、`foreshadow_update`、`foreshadow_add_clue` |
 | 跨书共享世界观与设定 | `universes_list`、`universe_read`、`universe_create`、`universe_update`、`book_bind_universe`、`record_share_to_universe`、`world_list`、`world_read`、`world_create`、`world_update` |
 | 灵感、置顶、归档和转写 | `ideas_list`、`idea_read`、`idea_create`、`idea_update`、`idea_convert` |
@@ -51,6 +52,7 @@
 | 快照 | `snapshot_create`、`snapshots_list`、`snapshot_read`、`snapshot_restore` |
 | 导入、导出与备份 | `import_text`、`export_txt`、`export_markdown`、`backup_create`、`exports_list`、`backup_import` |
 | 接口与设备 | `inkdesk_status`、`agent_introduce`、`sync_status`、`sync_set_enabled`、`pairing_start`、`pairing_confirm`、`pairing_cancel`、`sync_unpair` |
+| GitHub 更新 | `update_check`、`update_config_get`、`update_config_set`、`update_download` |
 
 完整的参数定义由 `tools/list` 返回。所有内容类型共用 id，单独的作品、章节、角色、灵感接口也分别使用 bookId、nodeId、roleId、ideaId。角色详细资料、设定说明、事件经过都在 markdown 字段里。tag 依次对应分卷、人物身份、设定分类、故事时间或灵感标签。调整章节和事件顺序时按目标顺序提供全部有效记录 ID。移入回收站后仍可恢复，未提供永久删除工具。
 

@@ -11,6 +11,14 @@ window.InkStudio = (() => {
   // 无限画布视口与交互状态
   const cView = { id: '', x: 40, y: 40, z: 1, connectFrom: '', selectedNode: '' };
   let drag = null;
+  let edOutlineOpen = false;
+  let outlineModalChId = '';
+  let updBusy = false;
+  let pickingRoleId = '';
+
+  const IMG_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+  const safeImg = u => (typeof u === 'string' && IMG_RE.test(u) && u.length <= 1100000) ? u : '';
+  const roleAvatar = r => safeImg(r?.meta?.avatar) || safeImg(r?.meta?.images?.[0]?.dataUrl) || '';
 
   const PRESETS = {
     '1': { bg: '#fdf0ee', bd: '#d98a7c', tx: '#8f392a', name: '朱红' },
@@ -164,7 +172,11 @@ window.InkStudio = (() => {
       scenesByCh.get(k).push(s);
     }
 
-    const matchText = r => !q || [r.title, r.body, r.tag, r.meta?.pov, r.meta?.location, r.meta?.goal, C.find(r.bookId)?.title].join(' ').toLowerCase().includes(q);
+    const matchText = r => {
+      if (!q) return true;
+      const beatTxt = Array.isArray(r.meta?.beats) ? r.meta.beats.map(b => [b.title, b.summary, b.pov, b.location].join(' ')).join(' ') : '';
+      return [r.title, r.body, r.tag, r.meta?.pov, r.meta?.location, r.meta?.goal, r.meta?.summary, r.meta?.hook, r.meta?.outlineMarkdown, beatTxt, C.find(r.bookId)?.title].join(' ').toLowerCase().includes(q);
+    };
 
     // Build volume buckets
     const buckets = [];
@@ -203,6 +215,14 @@ window.InkStudio = (() => {
 
     const renderChapterNode = ({ ch, scenes }, seq) => {
       const ownW = C.words(ch.body), scW = scenes.reduce((n, s) => n + C.words(s.body), 0), totW = ownW + scW;
+      const cm = ch.meta || {}, beats = Array.isArray(cm.beats) ? cm.beats : [];
+      const doneBeats = beats.filter(b => b.done).length;
+      const hasOutline = !!(cm.summary || cm.goal || cm.hook || cm.outlineMarkdown || beats.length || cm.targetWords);
+      const outlineStrip = hasOutline ? `<button type="button" class="ch-outline-strip" data-a="st_ch_outline" data-id="${esc(ch.id)}">
+        <span class="badge badge-teal">细纲${beats.length ? ` ${doneBeats}/${beats.length} 节拍` : ''}</span>
+        ${cm.targetWords ? `<span class="pill">${totW.toLocaleString()} / ${Number(cm.targetWords).toLocaleString()} 字</span>` : ''}
+        <span class="ch-outline-txt">${esc(cm.summary || cm.goal || cm.hook || (beats[0]?.title || '查看章节细纲'))}</span>
+      </button>` : '';
       const sceneRows = scenes.map((s, si) => {
         const st = SCENE_STATUS[s.meta?.status || 'draft'] || '草稿';
         return `<div class="tree-scene" data-scene-id="${esc(s.id)}">
@@ -230,6 +250,7 @@ window.InkStudio = (() => {
           ${C.when(ch.updated)}
           ${ch.bookId && !sel ? `<span class="owner">${esc(C.find(ch.bookId)?.title || '')}</span>` : ''}
           <div class="grow"></div>
+          ${C.btn('st_ch_outline', '细纲', 'List', 'link', ch.id)}
           ${C.btn('st_new_scene', '加场景', 'Plus', 'link', ch.id)}
           ${C.ib('actions', '更多操作', 'Ellipsis', ch.id)}
         </div>
@@ -237,6 +258,7 @@ window.InkStudio = (() => {
           <b>${esc(ch.title || '未命名章节')}</b>
           <span>${esc(ch.body.slice(0, 220))}${ch.body.length > 220 ? '…' : (!ch.body && scenes.length ? `包含 ${scenes.length} 个场景` : '')}</span>
         </button>
+        ${outlineStrip}
         <div class="count">${totW.toLocaleString()} 字${scenes.length ? ` · ${scenes.length} 个场景` : ''}</div>
         ${scenes.length ? `<div class="tree-scenes">${sceneRows}</div>` : ''}
       </article>`;
@@ -531,8 +553,9 @@ window.InkStudio = (() => {
       const relCnt = edges.filter(e => e.meta.fromRoleId === r.id || e.meta.toRoleId === r.id).length;
       const dim = (selRole && !connected.has(r.id)) || (gView.faction !== 'all' && fac !== gView.faction);
       const shared = isSharedRecord(r);
+      const av = roleAvatar(r);
       return `<div class="rel-node ${selRole === r.id ? 'selected' : ''} ${dim ? 'dim' : ''}" data-role-id="${esc(r.id)}" style="left:${p.x}px;top:${p.y}px;--nc:${col}">
-        <div class="rel-avatar" style="background:${col}">${esc((r.title || '?').slice(0, 1))}</div>
+        <div class="rel-avatar" style="background:${col}">${av ? `<img src="${av}" alt="">` : esc((r.title || '?').slice(0, 1))}</div>
         <div class="rel-meta">
           <b>${esc(r.title || '未命名人物')}</b>
           <small>${esc(fac || '未设阵营')}${shared ? ' · 共享' : ''} · ${relCnt} 关系</small>
@@ -763,8 +786,10 @@ window.InkStudio = (() => {
       const headTitle = n.type === 'ref' ? (refRec?.title || n.title || '关联记录') : (n.title || '未命名便签');
       const bodyText = n.type === 'ref' ? (refRec?.body || n.text || '') : (n.text || '');
       const refBadge = n.type === 'ref' ? (C.kinds[refRec?.type || n.refType]?.[2] || '引用') : '';
+      const refAv = refRec?.type === 'role' ? roleAvatar(refRec) : '';
       return `<div class="cv-node cv-card ${isPick ? 'connecting' : ''}" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px;width:${n.width}px;height:${n.height}px;background:${pal.bg};border-color:${pal.bd}">
         <div class="cv-head" style="color:${pal.tx}">
+          ${refAv ? `<img class="cv-mini-av" src="${refAv}" alt="">` : ''}
           ${refBadge ? `<span class="cv-badge" style="background:${pal.bd}">${esc(refBadge)}</span>` : ''}
           <b>${esc(headTitle)}</b>
           <div class="cv-ops">
@@ -1075,9 +1100,462 @@ window.InkStudio = (() => {
     });
   }
 
+  // ==================== 5. 章节细纲工作台（独立弹窗 + 编辑器分栏） ====================
+  function chapterWords(ch) {
+    const scenes = C.getItems().filter(r => !r.deleted && r.type === 'scene' && r.bookId === ch.bookId && r.meta?.chapterId === ch.id);
+    return C.words(ch.body) + scenes.reduce((n, s) => n + C.words(s.body), 0);
+  }
+
+  function renderOutlineContent(ch, inEditor = false) {
+    const esc = C.esc, m = ch.meta || {}, beats = Array.isArray(m.beats) ? m.beats : [];
+    const done = beats.filter(b => b.done).length;
+    const totalW = chapterWords(ch), targetW = Number(m.targetWords) || 0;
+    const pct = targetW > 0 ? Math.min(100, Math.round((totalW / targetW) * 100)) : 0;
+    const prefix = inEditor ? 'edOut' : 'moOut';
+    const beatRows = beats.map((b, i) => `
+      <div class="beat-item ${b.done ? 'done' : ''}" data-beat-id="${esc(b.id)}">
+        <button type="button" class="beat-chk ${b.done ? 'checked' : ''}" data-a="st_beat_toggle" data-id="${esc(ch.id + '|' + b.id)}" title="${b.done ? '标记未完成' : '标记已完成'}" aria-label="切换节拍完成状态">${b.done ? C.icon('Check', 14) : ''}</button>
+        <div class="beat-main">
+          <b>${i + 1}. ${esc(b.title)}</b>
+          ${b.summary ? `<p>${esc(b.summary)}</p>` : ''}
+          <div class="scene-pills">
+            ${b.pov ? `<em class="pill">POV · ${esc(b.pov)}</em>` : ''}
+            ${b.location ? `<em class="pill">${esc(b.location)}</em>` : ''}
+            ${b.sceneId && C.find(b.sceneId) && !C.find(b.sceneId).deleted ? `<button type="button" class="pill-link" data-a="edit" data-id="${esc(b.sceneId)}">关联场景</button>` : ''}
+          </div>
+        </div>
+        <div class="scene-ops">
+          ${i > 0 ? C.ib('st_beat_up', '上移节拍', 'ArrowUp', ch.id + '|' + b.id) : ''}
+          ${i < beats.length - 1 ? C.ib('st_beat_down', '下移节拍', 'ChevronDown', ch.id + '|' + b.id) : ''}
+          ${C.ib('st_beat_edit', '编辑节拍', 'Pencil', ch.id + '|' + b.id)}
+          ${C.ib('st_beat_del', '删除节拍', 'Trash2', ch.id + '|' + b.id)}
+        </div>
+      </div>`).join('');
+
+    return `
+      <div class="outline-prog">
+        <div class="row between"><small>节拍进度：<b>${done} / ${beats.length}</b></small><small>字数：<b>${totalW.toLocaleString()}</b>${targetW ? ` / ${targetW.toLocaleString()} (${pct}%)` : ''}</small></div>
+        ${targetW ? `<div class="prog-bar"><i style="width:${pct}%"></i></div>` : ''}
+      </div>
+      <div class="outline-fields">
+        <label class="ofield">本章梗概<input id="${prefix}Summary" maxlength="2000" placeholder="一句话概括本章核心推进与爽点…" value="${esc(m.summary || '')}"></label>
+        <div class="grid2">
+          <label class="ofield">主角目标 / 冲突<input id="${prefix}Goal" maxlength="1000" placeholder="主角想达成什么？阻力是什么？" value="${esc(m.goal || '')}"></label>
+          <label class="ofield">章末悬念 / 钩子<input id="${prefix}Hook" maxlength="1000" placeholder="结尾留下什么悬念吸引下一章？" value="${esc(m.hook || '')}"></label>
+        </div>
+        <div class="grid2">
+          <label class="ofield">写作状态<select id="${prefix}Status">${Object.entries(SCENE_STATUS).map(([k, v]) => `<option value="${k}" ${(m.status || 'draft') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+          <label class="ofield">目标字数<input id="${prefix}Target" type="number" min="0" max="500000" step="500" placeholder="如 3000" value="${targetW || ''}"></label>
+        </div>
+        <div class="row between wrap">
+          ${C.btn('st_outline_save', '保存细纲抬头', 'Save', 'soft', ch.id + '|' + prefix)}
+          ${beats.length ? C.btn('st_outline_to_scenes', '细纲一键转场景', 'FolderTree', 'plain', ch.id) : ''}
+        </div>
+      </div>
+      <div class="outline-beats-head row between">
+        <strong>细纲节拍 (${beats.length})</strong>
+        ${C.btn('st_beat_add', '添加节拍', 'Plus', 'soft', ch.id)}
+      </div>
+      <div class="beat-list">${beatRows || '<div class="empty-mini">还没有细纲节拍，点「添加节拍」拆解本章的起承转合。</div>'}</div>
+      <label class="ofield">自由长细纲 / 备忘（Markdown）<textarea id="${prefix}Md" class="boxarea" rows="${inEditor ? 4 : 3}" placeholder="补充细节、台词草稿或伏笔核对…">${esc(m.outlineMarkdown || '')}</textarea></label>`;
+  }
+
+  function renderEditorOutline(ch) {
+    if (!ch || ch.type !== 'chapter' || !edOutlineOpen) return '';
+    return `<aside class="ed-outline" id="edOutline">
+      <div class="row between ed-outline-head"><strong>${C.icon('List', 16)} 章节细纲</strong>${C.ib('st_ed_outline', '收起细纲', 'X')}</div>
+      <div class="ed-outline-body">${renderOutlineContent(ch, true)}</div>
+    </aside>`;
+  }
+
+  function openChapterOutlineModal(chId) {
+    const ch = C.find(chId);
+    if (!ch || ch.type !== 'chapter') return;
+    outlineModalChId = ch.id;
+    C.pop('章节细纲 · ' + C.esc(ch.title || '未命名章节'), `
+      <div class="outline-modal-wrap">${renderOutlineContent(ch, false)}</div>
+      <div class="row between" style="margin-top:14px">${C.btn('edit', '打开正文写作', 'Pencil', 'soft', ch.id)}${C.btn('close', '关闭', 'Check', 'solid')}</div>`, 'wide-modal');
+  }
+
+  function openBeatModal(chId, beatId = '') {
+    const ch = C.find(chId);
+    if (!ch || ch.type !== 'chapter') return;
+    const beats = Array.isArray(ch.meta?.beats) ? ch.meta.beats : [];
+    const b = beatId ? beats.find(x => x.id === beatId) : null;
+    C.pop(b ? '编辑细纲节拍' : '添加细纲节拍', `
+      <label class="field">节拍标题<input id="btTitle" maxlength="200" placeholder="例如：起 · 雨夜修车铺异响" value="${C.esc(b?.title || '')}"></label>
+      <div class="grid2">
+        <label class="field">视角人物 (POV)<input id="btPov" maxlength="80" placeholder="如：林北" value="${C.esc(b?.pov || '')}"></label>
+        <label class="field">场景地点<input id="btLoc" maxlength="100" placeholder="如：旧城修车铺" value="${C.esc(b?.location || '')}"></label>
+      </div>
+      <label class="field">节拍细纲内容<textarea id="btSummary" class="boxarea" rows="4" placeholder="写下这一段的事件推进、冲突转折与要埋的伏笔…">${C.esc(b?.summary || '')}</textarea></label>
+      <div class="row end">${C.btn('st_beat_cancel', '返回', '', 'plain', ch.id)}${C.btn('st_beat_save', b ? '保存节拍' : '添加节拍', 'Check', 'solid', ch.id + '|' + (b?.id || ''))}</div>`);
+    document.querySelector('#btTitle').focus();
+  }
+
+  function refreshOutlineUi(chId) {
+    const ch = C.find(chId);
+    if (!ch) return;
+    const edBox = document.querySelector('#edOutline .ed-outline-body');
+    if (edBox) { edBox.innerHTML = renderOutlineContent(ch, true); return; }
+    if (outlineModalChId === chId && !document.querySelector('#overlay')?.hidden) {
+      openChapterOutlineModal(chId);
+    } else {
+      C.render();
+    }
+  }
+
+  // ==================== 6. GitHub 自动更新 UI ====================
+  function updateBanner(upd) {
+    if (!upd || !upd.hasUpdate) return '';
+    const esc = C.esc;
+    return `<section class="upd-banner">
+      <div class="row">${C.icon('Sparkles', 17)}<span>发现 GitHub 新版本 <strong>${esc(upd.tagName || 'v' + upd.latestVersion)}</strong>（当前 v${esc(upd.currentVersion)}）</span></div>
+      <div class="row">
+        ${C.btn('nav', '查看更新', 'ArrowRight', 'soft', 'sync')}
+        ${C.ib('st_upd_ignore', '忽略此版本', 'X', upd.tagName || '')}
+      </div>
+    </section>`;
+  }
+
+  function renderUpdateCard(upd, isPhone) {
+    const esc = C.esc;
+    const u = upd || { currentVersion: '1.3.0', repo: 'Jius99/InkDesk', autoCheck: true, checkedAt: 0, latestVersion: '', tagName: '', hasUpdate: false, updateAvailable: false, assets: [], error: '' };
+    const statusText = updBusy ? '正在检查…' : u.updateAvailable ? ('有新版本 ' + (u.tagName || 'v' + u.latestVersion)) : u.latestVersion ? '已是最新版本' : '待检查';
+    const checkedLabel = u.checkedAt ? C.when(u.checkedAt) : '尚未检查';
+    const winAsset = (u.assets || []).find(a => a.target === 'windows');
+    const apkAsset = (u.assets || []).find(a => a.target === 'android');
+    const notesShort = u.notes ? (u.notes.length > 600 ? u.notes.slice(0, 600) + '…' : u.notes) : '';
+    const actions = [];
+    actions.push(C.btn('st_upd_check', updBusy ? '检查中…' : '立即检查更新', 'RefreshCw', 'solid'));
+    actions.push(C.btn('st_upd_auto', u.autoCheck ? '自动检查：开' : '自动检查：关', 'CheckCircle2', 'soft', u.autoCheck ? '0' : '1'));
+    if (!isPhone && u.updateAvailable && winAsset) actions.push(C.btn('st_upd_dl', '下载 Windows 新版', 'Download', 'soft', 'windows'));
+    if (!isPhone && u.updateAvailable && apkAsset) actions.push(C.btn('st_upd_dl', '下载安卓 APK', 'Smartphone', 'soft', 'android'));
+    if (isPhone && u.apkUrl) actions.push(C.btn('st_upd_open', '下载新版 APK', 'Download', 'soft', u.apkUrl));
+    if (u.releaseUrl) {
+      if (isPhone) actions.push(C.btn('st_upd_open', '打开 GitHub 发布页', 'ArrowUpRight', 'plain', u.releaseUrl));
+      else actions.push(`<a class="plain link-btn" href="${esc(u.releaseUrl)}" target="_blank" rel="noopener noreferrer">${C.icon('ArrowUpRight', 16)}GitHub 发布页</a>`);
+    }
+    return `<section class="card upd-card">
+      <h2>${C.icon('CloudCheck', 21)}软件更新 · GitHub<span class="dot">${esc(statusText)}</span></h2>
+      <p>当前版本 <strong>v${esc(u.currentVersion)}</strong> · 仓库 <code>${esc(u.repo)}</code> · 最近检查：${esc(checkedLabel)}${u.latestVersion ? ` · 最新版本 <strong>${esc(u.tagName || 'v' + u.latestVersion)}</strong>` : ''}</p>
+      ${notesShort ? `<pre class="upd-notes">${esc(notesShort)}</pre>` : ''}
+      <div class="row wrap">${actions.join('')}</div>
+      ${u.error ? `<p class="warn">${esc(u.error)}</p>` : ''}
+      <p><small>仅向 GitHub Releases 读取版本元数据，不上传任何本地书稿；Windows 下载后会自动校验 SHA-256 哈希。</small></p>
+    </section>`;
+  }
+
+  // ==================== 7. 角色卡图片（头像与图集） ====================
+  function renderRoleMediaBar(r) {
+    if (!r || r.type !== 'role') return '';
+    const esc = C.esc;
+    const av = roleAvatar(r);
+    const images = Array.isArray(r.meta?.images) ? r.meta.images.filter(x => safeImg(x.dataUrl)) : [];
+    const col = safeColor(r.meta?.color, factionColor(r.meta?.faction || r.tag));
+    const thumbs = images.map(img => {
+      const isMain = av && img.dataUrl === av;
+      return `<button type="button" class="role-gal-item ${isMain ? 'main' : ''}" data-a="st_role_img_view" data-id="${esc(r.id + '|' + img.id)}" title="${esc(img.caption || '点击查看大图')}">
+        <img src="${safeImg(img.dataUrl)}" alt="${esc(img.caption || '角色图片')}">
+        ${isMain ? '<em>头像</em>' : ''}
+      </button>`;
+    }).join('');
+    return `<section class="role-media-bar" id="roleMediaBar">
+      <div class="role-avatar-lg" style="background:${col}">${av ? `<img src="${av}" alt="${esc(r.title || '角色头像')}">` : esc((r.title || '角').slice(0, 1))}</div>
+      <div class="role-media-main">
+        <div class="row between wrap">
+          <div class="row"><strong>角色形象与图集</strong><small>${images.length} / 8 张</small></div>
+          ${images.length < 8 ? C.btn('st_role_img_pick', '添加图片', 'Upload', 'soft', r.id) : '<small>已达 8 张上限</small>'}
+        </div>
+        ${images.length ? `<div class="role-gallery">${thumbs}</div>` : '<small class="role-media-hint">支持 PNG / JPG / WebP / GIF，自动压缩体积并随书库离线同步到手机。</small>'}
+      </div>
+    </section>`;
+  }
+
+  function openRoleImageModal(roleId, imgId) {
+    const r = C.find(roleId);
+    const img = r && Array.isArray(r.meta?.images) ? r.meta.images.find(x => x.id === imgId) : null;
+    if (!r || !img || !safeImg(img.dataUrl)) return;
+    const isMain = roleAvatar(r) === img.dataUrl;
+    C.pop(C.esc(img.caption || '角色配图'), `
+      <div class="role-lightbox"><img class="role-lightbox-img" src="${safeImg(img.dataUrl)}" alt="${C.esc(img.caption || '角色图片')}"></div>
+      <label class="field">图片说明（可选）<input id="roleImgCap" maxlength="120" placeholder="如：正装立绘 / 战斗造型 / 武器设定" value="${C.esc(img.caption || '')}"></label>
+      <div class="row between wrap">
+        ${C.btn('st_role_img_del', '删除图片', 'Trash2', 'danger', r.id + '|' + img.id)}
+        <div class="row">
+          ${!isMain ? C.btn('st_role_img_avatar', '设为主头像', 'Check', 'soft', r.id + '|' + img.id) : '<span class="badge badge-green">当前头像</span>'}
+          ${C.btn('st_role_img_cap', '保存说明', 'Save', 'solid', r.id + '|' + img.id)}
+        </div>
+      </div>`, 'wide-modal');
+  }
+
+  function compressImage(rawUrl) {
+    return new Promise((resolve, reject) => {
+      if (!IMG_RE.test(rawUrl)) return reject(Error('仅支持 PNG / JPG / WebP / GIF 图片'));
+      // GIF 保留原图（不超过上限）以免丢失动效
+      if (rawUrl.startsWith('data:image/gif;')) {
+        if (rawUrl.length > 1050000) return reject(Error('GIF 图片过大，请控制在 750 KB 以内'));
+        return resolve(rawUrl);
+      }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxSide = 960;
+          let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+          if (!w || !h) return resolve(rawUrl);
+          if (w <= maxSide && h <= maxSide && rawUrl.length <= 280000) return resolve(rawUrl);
+          const scale = Math.min(1, maxSide / Math.max(w, h));
+          w = Math.max(1, Math.round(w * scale)); h = Math.max(1, Math.round(h * scale));
+          const cv = document.createElement('canvas');
+          cv.width = w; cv.height = h;
+          cv.getContext('2d').drawImage(img, 0, 0, w, h);
+          let out = cv.toDataURL('image/webp', 0.82);
+          if (!out.startsWith('data:image/webp;') || out.length > 720000) out = cv.toDataURL('image/jpeg', 0.82);
+          if (out.length > 980000) out = cv.toDataURL('image/jpeg', 0.65);
+          if (out.length > 1050000) return reject(Error('图片压缩后仍超过 750 KB，请换一张较小图片'));
+          resolve(out);
+        } catch { resolve(rawUrl); }
+      };
+      img.onerror = () => reject(Error('无法读取图片，请确认文件未损坏'));
+      img.src = rawUrl;
+    });
+  }
+
+  async function handlePickedImage(rawUrl, fileName = '') {
+    const roleId = pickingRoleId || C.getEditing?.() || '';
+    pickingRoleId = '';
+    let r = C.find(roleId);
+    if (!r && C.getEditing && C.getEditing() === roleId) {
+      C.saveEdit?.(true);
+      r = C.find(roleId);
+    }
+    if (!r || r.type !== 'role') return C.toast('请先打开或保存角色卡');
+    try {
+      const dataUrl = await compressImage(rawUrl);
+      const m = { ...(r.meta || {}) };
+      const images = Array.isArray(m.images) ? m.images.map(x => ({ ...x })) : [];
+      if (images.length >= 8) return C.toast('单个角色卡最多保存 8 张图片');
+      const caption = fileName ? fileName.replace(/\.[^.]+$/, '').slice(0, 60) : '';
+      images.push({ id: 'img_' + C.uuid(), caption, dataUrl, created: Date.now() });
+      m.images = images;
+      if (!safeImg(m.avatar)) m.avatar = dataUrl;
+      const updated = C.revise(r, { meta: m });
+      C.update([updated]);
+      if (C.syncEditorOld) C.syncEditorOld(updated);
+      const bar = document.querySelector('#roleMediaBar');
+      if (bar) bar.outerHTML = renderRoleMediaBar(updated);
+      else C.render();
+      C.toast('已添加到角色卡图集');
+    } catch (e) {
+      C.toast(e.message || '图片处理失败');
+    }
+  }
+
   // ==================== Action 分发 ====================
   function handleAction(a, d) {
     switch (a) {
+      // 角色卡图片
+      case 'st_role_img_pick': {
+        if (!C.find(d) && C.saveEdit) C.saveEdit(true);
+        pickingRoleId = d;
+        if (window.InkDeskBridge?.pickImage) window.InkDeskBridge.pickImage();
+        else document.querySelector('#imgPicker')?.click();
+        return true;
+      }
+      case 'st_role_img_view': { const [rid, iid] = d.split('|'); openRoleImageModal(rid, iid); return true; }
+      case 'st_role_img_avatar': {
+        const [rid, iid] = d.split('|'), r = C.find(rid);
+        const img = r && (r.meta?.images || []).find(x => x.id === iid);
+        if (!r || !img) return true;
+        const updated = C.revise(r, { meta: { ...(r.meta || {}), avatar: img.dataUrl } });
+        C.update([updated]);
+        if (C.syncEditorOld) C.syncEditorOld(updated);
+        const bar = document.querySelector('#roleMediaBar');
+        if (bar) bar.outerHTML = renderRoleMediaBar(updated);
+        openRoleImageModal(rid, iid);
+        C.toast('已设为角色主头像');
+        return true;
+      }
+      case 'st_role_img_cap': {
+        const [rid, iid] = d.split('|'), r = C.find(rid);
+        if (!r) return true;
+        const cap = document.querySelector('#roleImgCap')?.value.trim() || '';
+        const images = (r.meta?.images || []).map(x => x.id === iid ? { ...x, caption: cap } : x);
+        const updated = C.revise(r, { meta: { ...(r.meta || {}), images } });
+        C.update([updated]);
+        if (C.syncEditorOld) C.syncEditorOld(updated);
+        const bar = document.querySelector('#roleMediaBar');
+        if (bar) bar.outerHTML = renderRoleMediaBar(updated);
+        C.closePop();
+        C.toast('已保存图片说明');
+        return true;
+      }
+      case 'st_role_img_del': {
+        const [rid, iid] = d.split('|'), r = C.find(rid);
+        if (!r) return true;
+        const prev = r.meta || {};
+        const removed = (prev.images || []).find(x => x.id === iid);
+        const images = (prev.images || []).filter(x => x.id !== iid);
+        const nextMeta = { ...prev, images };
+        if (removed && nextMeta.avatar === removed.dataUrl) {
+          if (images[0]?.dataUrl) nextMeta.avatar = images[0].dataUrl;
+          else delete nextMeta.avatar;
+        }
+        const updated = C.revise(r, { meta: nextMeta });
+        C.update([updated]);
+        if (C.syncEditorOld) C.syncEditorOld(updated);
+        const bar = document.querySelector('#roleMediaBar');
+        if (bar) bar.outerHTML = renderRoleMediaBar(updated);
+        C.closePop();
+        C.toast('已删除角色图片');
+        return true;
+      }
+      // 章节细纲
+      case 'st_ch_outline': openChapterOutlineModal(d); return true;
+      case 'st_ed_outline': {
+        edOutlineOpen = !edOutlineOpen;
+        const ch = C.getEditing ? C.find(C.getEditing()) : null;
+        if (ch && ch.type === 'chapter') { C.saveEdit?.(); C.openEditor(C.find(ch.id) || ch); }
+        return true;
+      }
+      case 'st_outline_save': {
+        const [chId, prefix] = d.split('|');
+        const ch = C.find(chId);
+        if (!ch) return true;
+        const targetRaw = document.querySelector('#' + prefix + 'Target')?.value;
+        const targetWords = targetRaw ? Math.max(0, Math.min(500000, Math.round(Number(targetRaw)) || 0)) : 0;
+        const meta = {
+          ...(ch.meta || {}),
+          summary: document.querySelector('#' + prefix + 'Summary')?.value.trim() || '',
+          goal: document.querySelector('#' + prefix + 'Goal')?.value.trim() || '',
+          hook: document.querySelector('#' + prefix + 'Hook')?.value.trim() || '',
+          status: document.querySelector('#' + prefix + 'Status')?.value || 'draft',
+          targetWords,
+          outlineMarkdown: document.querySelector('#' + prefix + 'Md')?.value || '',
+        };
+        const updated = C.revise(ch, { meta });
+        C.update([updated]);
+        if (C.syncEditorOld) C.syncEditorOld(updated);
+        C.toast('已保存章节细纲');
+        refreshOutlineUi(chId);
+        return true;
+      }
+      case 'st_beat_add': openBeatModal(d); return true;
+      case 'st_beat_edit': { const [chId, bid] = d.split('|'); openBeatModal(chId, bid); return true; }
+      case 'st_beat_cancel':
+        if (document.querySelector('#edOutline')) C.closePop();
+        else openChapterOutlineModal(d);
+        return true;
+      case 'st_beat_save': {
+        const [chId, bid] = d.split('|');
+        const ch = C.find(chId);
+        const title = document.querySelector('#btTitle')?.value.trim();
+        if (!ch || !title) { C.toast('请填写节拍标题'); return true; }
+        const beats = Array.isArray(ch.meta?.beats) ? ch.meta.beats.map(x => ({ ...x })) : [];
+        const pov = document.querySelector('#btPov')?.value.trim() || '';
+        const location = document.querySelector('#btLoc')?.value.trim() || '';
+        const summary = document.querySelector('#btSummary')?.value.trim() || '';
+        if (bid) {
+          const i = beats.findIndex(x => x.id === bid);
+          if (i >= 0) beats[i] = { ...beats[i], title, summary, ...(pov ? { pov } : { pov: '' }), ...(location ? { location } : { location: '' }) };
+        } else {
+          beats.push({ id: 'bt_' + C.uuid(), title, summary, ...(pov ? { pov } : {}), ...(location ? { location } : {}), done: false });
+        }
+        const updated = C.revise(ch, { meta: { ...(ch.meta || {}), beats } });
+        C.update([updated]);
+        if (C.syncEditorOld) C.syncEditorOld(updated);
+        if (document.querySelector('#edOutline')) { C.closePop(); refreshOutlineUi(chId); }
+        else openChapterOutlineModal(chId);
+        C.toast(bid ? '已更新细纲节拍' : '已添加细纲节拍');
+        return true;
+      }
+      case 'st_beat_toggle': {
+        const [chId, bid] = d.split('|');
+        const ch = C.find(chId);
+        if (!ch) return true;
+        const beats = (ch.meta?.beats || []).map(b => b.id === bid ? { ...b, done: !b.done } : b);
+        const updated = C.revise(ch, { meta: { ...(ch.meta || {}), beats } });
+        C.update([updated]);
+        if (C.syncEditorOld) C.syncEditorOld(updated);
+        refreshOutlineUi(chId);
+        return true;
+      }
+      case 'st_beat_del': {
+        const [chId, bid] = d.split('|');
+        const ch = C.find(chId);
+        if (!ch) return true;
+        const beats = (ch.meta?.beats || []).filter(b => b.id !== bid);
+        const updated = C.revise(ch, { meta: { ...(ch.meta || {}), beats } });
+        C.update([updated]);
+        if (C.syncEditorOld) C.syncEditorOld(updated);
+        refreshOutlineUi(chId);
+        return true;
+      }
+      case 'st_beat_up': case 'st_beat_down': {
+        const [chId, bid] = d.split('|');
+        const ch = C.find(chId);
+        if (!ch) return true;
+        const beats = [...(ch.meta?.beats || [])];
+        const i = beats.findIndex(b => b.id === bid), j = i + (a === 'st_beat_up' ? -1 : 1);
+        if (i < 0 || !beats[j]) return true;
+        [beats[i], beats[j]] = [beats[j], beats[i]];
+        const updated = C.revise(ch, { meta: { ...(ch.meta || {}), beats } });
+        C.update([updated]);
+        if (C.syncEditorOld) C.syncEditorOld(updated);
+        refreshOutlineUi(chId);
+        return true;
+      }
+      case 'st_outline_to_scenes': {
+        const ch = C.find(d);
+        if (!ch) return true;
+        const beats = (ch.meta?.beats || []).map(b => ({ ...b }));
+        if (!beats.length) { C.toast('请先添加细纲节拍'); return true; }
+        const existing = C.getItems().filter(r => !r.deleted && r.type === 'scene' && r.bookId === ch.bookId && r.meta?.chapterId === ch.id);
+        const existingIds = new Set(existing.map(s => s.id));
+        let nextOrder = existing.reduce((m, s) => Math.max(m, s.order), 0);
+        const newScenes = [];
+        for (const b of beats) {
+          if (b.sceneId && existingIds.has(b.sceneId)) continue;
+          nextOrder++;
+          const row = C.newRow('scene', {
+            bookId: ch.bookId, title: b.title, tag: b.pov || '', order: nextOrder,
+            meta: { chapterId: ch.id, status: b.done ? 'draft' : 'outline', ...(b.pov ? { pov: b.pov } : {}), ...(b.location ? { location: b.location } : {}), ...(b.summary ? { goal: b.summary.slice(0, 500) } : {}) },
+          });
+          b.sceneId = row.id;
+          newScenes.push(row);
+        }
+        if (!newScenes.length) { C.toast('全部细纲节拍均已生成对应场景'); return true; }
+        const updated = C.revise(ch, { meta: { ...(ch.meta || {}), beats } });
+        C.update([updated, ...newScenes]);
+        if (C.syncEditorOld) C.syncEditorOld(updated);
+        C.toast(`已由细纲生成 ${newScenes.length} 个场景`);
+        refreshOutlineUi(ch.id);
+        return true;
+      }
+
+      // GitHub 自动更新
+      case 'st_upd_check': {
+        if (updBusy) return true;
+        updBusy = true; C.drawSync?.();
+        C.checkUpdate?.(true).finally(() => { updBusy = false; C.drawSync?.(); });
+        return true;
+      }
+      case 'st_upd_auto': {
+        C.setUpdateConfig?.({ autoCheck: d === '1' });
+        return true;
+      }
+      case 'st_upd_ignore': {
+        C.setUpdateConfig?.({ ignoredTag: d });
+        return true;
+      }
+      case 'st_upd_dl': {
+        C.downloadUpdate?.(d);
+        return true;
+      }
+      case 'st_upd_open': {
+        if (window.InkDeskBridge?.openReleaseUrl) window.InkDeskBridge.openReleaseUrl(d);
+        return true;
+      }
       // 跨书共享世界观
       case 'st_scope': scopeFilter = d; C.render(); return true;
       case 'st_univs': openUniverseManager(); return true;
@@ -1425,8 +1903,11 @@ window.InkStudio = (() => {
     init(ctx) { C = ctx; bindGlobalPointers(); },
     worlds, activeWorld, isSharedRecord, worldName, scopedRecords,
     universeBanner, renderStoryTree, renderForeshadow, renderForeshadowList, renderRelGraph, renderCanvas,
+    renderEditorOutline, openChapterOutlineModal, updateBanner, renderUpdateCard,
+    roleAvatar, renderRoleMediaBar, handlePickedImage,
     handleAction, importCanvasFile, openUniverseManager,
     getTreeMode: () => treeMode,
+    isEditorOutlineOpen: () => edOutlineOpen,
     SCENE_STATUS,
   };
 })();

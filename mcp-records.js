@@ -305,6 +305,11 @@ module.exports = function registerRecords(add) {
       if (Array.isArray(m.roleIds)) m.roleIds = m.roleIds.map(mapId);
       if (Array.isArray(m.clues)) m.clues.forEach(c => { if (c.chapterId) c.chapterId = mapId(c.chapterId); });
       if (Array.isArray(m.nodes)) m.nodes.forEach(n => { if (n.refId) n.refId = mapId(n.refId); });
+      if (Array.isArray(m.beats)) m.beats.forEach(b => {
+        if (b.sceneId) b.sceneId = mapId(b.sceneId);
+        if (Array.isArray(b.roleIds)) b.roleIds = b.roleIds.map(mapId);
+        if (Array.isArray(b.foreshadowIds)) b.foreshadowIds = b.foreshadowIds.map(mapId);
+      });
       return { ...r, meta: m };
     });
     ctx.commit([next, ...rows]);
@@ -396,6 +401,10 @@ module.exports = function registerRecords(add) {
           if (Array.isArray(r.meta.clues)) for (const c of r.meta.clues) extra.push(c.note || '');
         }
         if (r.type === 'scene') extra.push(r.meta.pov || '', r.meta.location || '', r.meta.goal || '', r.meta.conflict || '');
+        if (r.type === 'chapter') {
+          extra.push(r.meta.summary || '', r.meta.goal || '', r.meta.hook || '', r.meta.outlineMarkdown || '');
+          if (Array.isArray(r.meta.beats)) for (const b of r.meta.beats) extra.push(b.title || '', b.summary || '', b.pov || '', b.location || '');
+        }
         const blob = extra.filter(Boolean).join(' ');
         const index = blob.toLowerCase().indexOf(q);
         if (index >= 0) hits.push({ r, key: 'meta', text: blob, index });

@@ -4,6 +4,7 @@ const http=require('node:http'), https=require('node:https'), tls=require('node:
 const {randomBytes,createHash}=require('node:crypto'), {execFileSync}=require('node:child_process');
 const {merge}=require('./merge');
 const mcp=require('./mcp-tools');
+const {createUpdater}=require('./updater');
 const home=process.env.INKDESK_HOME||path.join(process.env.LOCALAPPDATA||os.homedir(),'InkDesk');
 const dir=path.join(home,'data'), data=path.join(dir,'library.json'), cfg=path.join(home,'devices.json');
 const port=+(process.env.INKDESK_PORT||43761), lanPort=port+1;
@@ -71,11 +72,17 @@ function identify(name){
   return {...agent};
 }
 const saveCfg=()=>atomic(cfg,JSON.stringify(settings));
+const updater=createUpdater({
+  currentVersion:mcp.version,
+  home,
+  getConfig:()=>settings.update||{},
+  saveConfig:u=>{settings.update=u;saveCfg();},
+});
 const isLocal=ip=>/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(String(ip||'').replace(/^::ffff:/,''))||
    (process.env.INKDESK_LOOPBACK_TEST==='1'&&ip==='127.0.0.1');
 function state(){
   const addresses=Object.values(os.networkInterfaces()).flat().filter(a=>a.family==='IPv4'&&!a.internal&&isLocal(a.address)).map(a=>a.address);
-  return {on:!!lan?.listening,addresses,paired:!!settings.token,until,code:pair&&until>Date.now()?pair.code:'',lastSync,error:lanError,stamp:db.stamp,mcp:{...agent}};
+  return {on:!!lan?.listening,addresses,paired:!!settings.token,until,code:pair&&until>Date.now()?pair.code:'',lastSync,error:lanError,stamp:db.stamp,mcp:{...agent},update:updater.summary()};
 }
 function handler(fn){return async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
@@ -144,7 +151,7 @@ function mcpConfig(){
 }
 function toolContext(){
   const id=()=>randomBytes(12).toString('hex');
-  return {home,records:db.records,state,identify,lan:controlLan,id,
+  return {home,records:db.records,state,identify,lan:controlLan,update:updater,id,
     create(type,fields){
       const now=Date.now();
       const row={title:'',body:'',tag:'',bookId:'',order:now,created:now,updated:now,
@@ -172,7 +179,7 @@ const files={'/':'index.html','/app.js':'app.js','/studio.js':'studio.js','/app.
 const types={html:'text/html; charset=utf-8',css:'text/css',js:'text/javascript; charset=utf-8',png:'image/png'};
 const server=http.createServer(handler(async(req,res)=>{
   if(req.headers.host!==root||(req.headers.origin&&req.headers.origin!=='http://'+root))bad('禁止外部访问',403);
-  res.setHeader('Content-Security-Policy',"default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'");
+  res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'");
   const url=req.url;
   if(req.method==='GET'&&url==='/api/ping')return reply(res,{service:'inkdesk-v1'});
   if(req.method==='GET'&&Object.hasOwn(files,url)){
@@ -206,9 +213,13 @@ const server=http.createServer(handler(async(req,res)=>{
       return reply(res,{...db,conflicts,state:state()});
     }
     case '/api/lan':return reply(res,await controlLan(input));
+    case '/api/update/check':return reply(res,await updater.check(input?.force===true));
+    case '/api/update/config':try{return reply(res,updater.setConfig(input||{}))}catch(e){bad(e.message||'更新配置无效',400)}
+    case '/api/update/download':try{return reply(res,await updater.download(input||{}))}catch(e){bad(e.message||'下载更新失败',400)}
     default:bad('找不到页面',404);
   }
 }));
 server.listen(port,'127.0.0.1',()=>{
   if(settings.on)enable().catch(()=>{lanError='同步服务启动失败，请尝试重新开启。'});
+  updater.scheduleStartup();
 });

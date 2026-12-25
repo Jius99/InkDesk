@@ -165,14 +165,17 @@ function viewList(){
   return list.map((r,n)=>{
     const idea=r.type==='idea', del=page==='trash', move=['event','chapter'].includes(page);
     const shared=window.InkStudio&&InkStudio.isSharedRecord(r);
+    const av=r.type==='role'&&window.InkStudio?InkStudio.roleAvatar(r):'';
+    const imgCnt=r.type==='role'&&Array.isArray(r.meta?.images)?r.meta.images.length:0;
     return `<article class="entry ${page==='event'?'timeline':''}"><div class="meta">${r.pinned?icon('Pin',14):''}
     ${move?`<b class="seq">${String(n+1).padStart(2,'0')}</b>`:''}
     ${r.tag?`<span class="tag">${esc(r.tag)}</span>`:''}
+    ${imgCnt?`<span class="pill">${imgCnt} 张图</span>`:''}
     ${shared?`<span class="badge badge-shared">跨书共享 · ${esc(InkStudio.worldName(r.bookId))}</span>`:''}
     ${del?(kinds[r.type]?.[2]||r.type)+' · ':''}${when(r.updated)}${r.bookId&&!selected&&!shared?`<span class="owner">${esc(find(r.bookId)?.title||'')}</span>`:''}
     <div class="grow"></div>${del?btn('restore','恢复','RotateCcw','link',r.id):`${idea?ib('pin',r.pinned?'取消置顶':'置顶',r.pinned?'PinOff':'Pin',r.id):''}${ib('actions','更多操作','Ellipsis',r.id)}`}</div>
-    <button class="snippet" data-a="${del?'preview':'edit'}" data-id="${r.id}">${r.title?`<b>${esc(r.title)}</b>`:idea?'':'<b>未命名'+(kinds[r.type]?.[2]||r.type)+'</b>'}
-    <span>${esc(r.body.slice(0,360))}${r.body.length>360?'…':''}</span></button>
+    <button class="snippet ${av?'role-card-row':''}" data-a="${del?'preview':'edit'}" data-id="${r.id}">${av?`<img class="role-thumb" src="${av}" alt="">`:''}<div class="grow">${r.title?`<b>${esc(r.title)}</b>`:idea?'':'<b>未命名'+(kinds[r.type]?.[2]||r.type)+'</b>'}
+    <span>${esc(r.body.slice(0,360))}${r.body.length>360?'…':''}</span></div></button>
     ${page==='chapter'?`<div class="count">${words(r.body)} 字</div>`:''}</article>`;
   }).join('');
 }
@@ -200,7 +203,11 @@ function showMatches(limit=40){
     return;
   }
   const booksById=new Map(items.filter(r=>r.type==='book'||r.type==='world').map(r=>[r.id,r]));
-  const extraText=r=>r.type==='canvas'&&Array.isArray(r.meta?.nodes)?r.meta.nodes.map(n=>[n.title,n.text,n.label].join(' ')).join(' '):'';
+  const extraText=r=>{
+    if(r.type==='canvas'&&Array.isArray(r.meta?.nodes))return r.meta.nodes.map(n=>[n.title,n.text,n.label].join(' ')).join(' ');
+    if(r.type==='chapter'&&r.meta)return [r.meta.summary,r.meta.goal,r.meta.hook,r.meta.outlineMarkdown,...(r.meta.beats||[]).map(b=>[b.title,b.summary].join(' '))].filter(Boolean).join(' ');
+    return '';
+  };
   const hits=items.filter(r=>!r.deleted&&!booksById.get(r.bookId)?.deleted&&
     [r.title,r.tag,r.body,extraText(r)].some(s=>s.toLowerCase().includes(term))).sort((a,b)=>b.updated-a.updated);
   count.textContent=hits.length?'找到 '+hits.length+' 条结果':'没有找到相关内容，换个关键词试试';
@@ -272,6 +279,7 @@ function render(){
       ${page==='trash'?'':'<button data-a="searchAll" class="searchAll" aria-label="全库搜索" title="全库搜索">'+icon('LibraryBig',16)+'全库<span>搜索</span></button>'}
       ${['chapter','event'].includes(page)&&rows.some(r=>r.type===page)?ib('sort','调整顺序','ListFilter'):''}</div><div id="list">${viewList()}</div>`;
   $('#app').innerHTML=`${nav()}<main><div class="workspace ${page==='sync'?'syncview':isWide?'wideview':''}"><div class="desk">
+  ${window.InkStudio&&page!=='sync'?InkStudio.updateBanner(state.update):''}
   <header><h1>${kinds[page][0]}</h1>
   <button data-a="books" class="mobileBook"><span>${bookTitle()}</span>${icon('ChevronDown',15)}</button>
   ${headAct}
@@ -326,16 +334,20 @@ function openEditor(r){
     <select id="scEdSt" aria-label="场景状态">${Object.entries(InkStudio.SCENE_STATUS).map(([sk,sv])=>`<option value="${sk}" ${(sm.status||'draft')===sk?'selected':''}>${sv}</option>`).join('')}</select>
     <input id="scEdConf" placeholder="目标与核心冲突" value="${esc(sm.conflict||'')}">
   </div>`:'';
+  const splitOut=r.type==='chapter'&&window.InkStudio?InkStudio.renderEditorOutline(r):'';
+  const roleMedia=r.type==='role'&&window.InkStudio?InkStudio.renderRoleMediaBar(r):'';
   $('#app').innerHTML=`<div class="edit"><div class="editbar">
   ${btn('back','返回','ChevronLeft','plain')}<span id="hint">${blank?'新建'+k[2]:'已保存到本机'}</span><div class="grow"></div>
+  ${r.type==='chapter'?btn('st_ed_outline','细纲','List',window.InkStudio?.isEditorOutlineOpen()?'soft':'plain'):''}
   ${ib('textsize','调整字号','BookType')}${ib('exportOne','导出为文本','Download')}${btn('done','完成','Check','solid')}</div>
+  <div class="edit-split ${splitOut?'has-outline':''}">
   <div class="paper"><div class="row topfields"><span class="kind">${icon(k[1],16)}${k[2]}</span>
   ${ownerHtml}
   <input id="detail" placeholder="${tagLabel[r.type]||'标签'}（可选）" value="${esc(r.tag)}"></div>
-  ${sceneBar}
+  ${sceneBar}${roleMedia}
   <input id="title" placeholder="${r.type==='idea'?'标题（可选）':r.type==='role'?'人物姓名':r.type==='chapter'?'章节标题':'输入标题'}" value="${esc(r.title)}">
   <textarea id="body" aria-label="正文" spellcheck="false" placeholder="${r.type==='role'?'外貌、性格、经历、动机……':r.type==='event'?'记下事件经过和涉及的人物……':'从这里开始写……'}" style="font-size:${Number(ls.size)||18}px">${esc(r.body)}</textarea>
-  <footer><span id="words">${words(r.body)} 字</span><span>${isPhone?'本机离线可写':'Ctrl + S 保存'}</span></footer></div></div>`;
+  <footer><span id="words">${words(r.body)} 字</span><span>${isPhone?'本机离线可写':'Ctrl + S 保存'}</span></footer></div>${splitOut}</div></div>`;
   scrollTo(0,0);const focus=r.title||r.type==='idea'?'#body':'#title';$(focus).focus();
   if(focus==='#body')$('#body').setSelectionRange(r.body.length,r.body.length);
 }
@@ -366,7 +378,7 @@ function actions(r){
   const shareBtn=sharedKinds.has(r.type)&&w&&curBook?(isShared?btn('st_share_rec','迁回当前作品','CornerUpLeft','choice',r.id+'|'+curBook.id):btn('st_share_rec','共享到「'+esc(w.title)+'」','Share2','choice',r.id+'|'+w.id)):'';
   pop('整理'+(kinds[r.type]?.[2]||'记录'),`<div class="choices">${b(r.type==='foreshadow'?'st_fs_edit':'edit','编辑','Pencil')}
   ${r.type==='role'?btn('nav','在人物关系图中查看','GitFork','choice','relgraph'):''}
-  ${r.type==='chapter'?btn('st_new_scene','在此章下新建场景','Plus','choice',r.id):''}
+  ${r.type==='chapter'?btn('st_ch_outline','编辑章节细纲','List','choice',r.id)+btn('st_new_scene','在此章下新建场景','Plus','choice',r.id):''}
   ${shareBtn}
   ${r.type==='idea'?b('archive',r.archived?'取消归档':'归档灵感',r.archived?'ArchiveRestore':'Archive')+
     ['chapter','role','lore','event','foreshadow'].map(k=>b('convert','复制为'+kinds[k][2],kinds[k][1],r.id+'|'+k)).join(''):''}
@@ -495,10 +507,59 @@ function drawDevice(){
   }
   $('#device').innerHTML=`<section class="card"><h2>${icon('Wifi')}家庭 Wi-Fi 同步<span class="dot">${busy?'正在连接':paired?'已配对':s.code?'待确认':'未配对'}</span></h2>
   ${panel}${s.error?`<p class="warn">${esc(s.error)}</p>`:''}</section>
+  ${window.InkStudio?InkStudio.renderUpdateCard(s.update,isPhone):''}
   <section class="card"><h2>${icon('Database')}数据与备份</h2><p>JSON 备份包含所有作品、灵感和回收站。导入时新建副本，保留原记录。TXT 和 Markdown 会作为单章导入。</p>
   <div class="row wrap">${btn('backup','备份全部','Download','soft')}${btn('import','导入文件','Upload','soft')}${btn('compile','导出作品','BookOpen','soft')}</div>
   <p>${isPhone?'数据保存在手机应用内，卸载或清除数据前请备份。':'书库和自动备份位于本机。右击托盘图标可打开数据目录。'}</p></section>`;
 }
+async function checkUpdate(force=false){
+  if(isPhone){
+    if(!InkDeskBridge.checkUpdate)return;
+    InkDeskBridge.checkUpdate(!!force);
+    return;
+  }
+  try{
+    const upd=await api('update/check',{force:!!force});
+    state={...state,update:upd};
+    if(upd.error)toast(upd.error);
+    else toast(upd.updateAvailable?'发现新版本 '+(upd.tagName||'v'+upd.latestVersion):'当前已是最新版本');
+    if(page==='sync')drawDevice();else if(!editing)render();
+  }catch(e){toast('检查更新失败：'+e.message)}
+}
+async function setUpdateConfig(patch){
+  if(isPhone){
+    if(InkDeskBridge.setUpdateConfig){
+      state={...state,update:JSON.parse(InkDeskBridge.setUpdateConfig(JSON.stringify(patch)))};
+      if(page==='sync')drawDevice();else if(!editing)render();
+    }
+    return;
+  }
+  try{
+    const upd=await api('update/config',patch);
+    state={...state,update:upd};
+    if(page==='sync')drawDevice();else if(!editing)render();
+    toast('已更新检查设置');
+  }catch(e){toast(e.message)}
+}
+async function downloadUpdate(target='windows'){
+  if(isPhone)return;
+  toast('正在从 GitHub 下载安装包并校验 SHA-256…');
+  try{
+    const res=await api('update/download',{target});
+    toast(`已下载 ${res.fileName}${res.verified?'（SHA-256 校验通过）':''}`);
+    pop('下载完成',`<p>安装包已保存到本机，并${res.verified?'已通过 SHA-256 完整性校验':'已保存'}：</p>
+      <div class="pair"><b>文件路径</b><code>${esc(res.path)}</code></div>
+      <div class="pair"><b>SHA-256</b><code>${esc(res.sha256)}</code></div>
+      <p>升级电脑端前请先右击系统托盘退出旧版，再完整解压覆盖运行。</p>
+      ${btn('close','知道了','Check','solid wide')}`,'wide-modal');
+  }catch(e){toast('下载失败：'+e.message)}
+}
+window.updateDone=upd=>{
+  state={...state,update:upd};
+  if(page==='sync')drawDevice();else if(!editing&&upd?.hasUpdate)render();
+  if(upd?.error)toast(upd.error);
+  else if(page==='sync')toast(upd?.updateAvailable?'发现新版本 '+(upd.tagName||'v'+upd.latestVersion):'当前已是最新版本');
+};
 function mobile(action='sync',host=''){
   if(busy)return;
   saveEdit();if(savingErr){toast('请先保存本机修改');return}
@@ -525,6 +586,7 @@ async function poll(){
   try{
     if(isPhone){
       const current=JSON.parse(InkDeskBridge.state());
+      if(InkDeskBridge.updateState)current.update=JSON.parse(InkDeskBridge.updateState());
       const changed=JSON.stringify(current)!==JSON.stringify(state);
       state=current;
       if(state.paired&&state.wifi&&Date.now()-lastTry>=20000&&!$('#ip:focus'))mobile();
@@ -573,6 +635,12 @@ window.importInk=(s,name='')=>{
           if(Array.isArray(nextMeta.roleIds))nextMeta.roleIds=nextMeta.roleIds.map(mapId);
           if(Array.isArray(nextMeta.clues))nextMeta.clues.forEach(c=>{if(c?.chapterId)c.chapterId=mapId(c.chapterId)});
           if(Array.isArray(nextMeta.nodes))nextMeta.nodes.forEach(n=>{if(n?.refId)n.refId=mapId(n.refId)});
+          if(Array.isArray(nextMeta.beats))nextMeta.beats.forEach(b=>{
+            if(!b)return;
+            if(b.sceneId)b.sceneId=mapId(b.sceneId);
+            if(Array.isArray(b.roleIds))b.roleIds=b.roleIds.map(mapId);
+            if(Array.isArray(b.foreshadowIds))b.foreshadowIds=b.foreshadowIds.map(mapId);
+          });
         }
         return newRow(r.type,{title,body,tag,created,updated,deleted,pinned,archived,order,id:ids.get(r.id),bookId:ids.get(r.bookId)||'',...(nextMeta!==undefined?{meta:nextMeta}:{})});
       });
@@ -685,6 +753,16 @@ $('#importer').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;
   if(f.size>48*1024*1024)toast('文件大于 48 MB');else window.importInk(await f.text(),f.name);e.target.value='';
 };
+if($('#imgPicker'))$('#imgPicker').onchange=e=>{
+  const f=e.target.files[0];e.target.value='';
+  if(!f)return;
+  if(f.size>12*1024*1024){toast('图片大于 12 MB，请先适当裁剪');return}
+  const reader=new FileReader();
+  reader.onload=()=>{if(window.InkStudio)InkStudio.handlePickedImage(reader.result,f.name)};
+  reader.onerror=()=>toast('读取图片失败');
+  reader.readAsDataURL(f);
+};
+window.imagePicked=dataUrl=>{if(window.InkStudio)InkStudio.handlePickedImage(dataUrl)};
 window.backInk=()=>{
   if(!$('#overlay').hidden){closePop();return true}
   if(editing){finish();return true}
@@ -715,12 +793,20 @@ document.addEventListener('keydown',e=>{
 (async()=>{
   try{
     if(window.InkStudio)InkStudio.init({
-      getItems:()=>items,getSelected:()=>selected,getPage:()=>page,getQuery:()=>query,
+      getItems:()=>items,getSelected:()=>selected,getPage:()=>page,getQuery:()=>query,getEditing:()=>editing,
       find,books,active,words,when,esc,icon,btn,ib,uuid,newRow,revise,update,
-      pop,closePop,toast,openEditor,render,go,output,start,kinds,setBook
+      pop,closePop,toast,openEditor,saveEdit,syncEditorOld:r=>{if(editing===r.id)editorOld=r},
+      render,drawSync:drawDevice,go,output,start,kinds,setBook,
+      checkUpdate,setUpdateConfig,downloadUpdate
     });
     if(ls.recover)pending=new Map(JSON.parse(ls.recover).map(x=>[x.id,x]));
-    if(isPhone)state=JSON.parse(InkDeskBridge.state());
+    if(isPhone){
+      state=JSON.parse(InkDeskBridge.state());
+      if(InkDeskBridge.updateState){
+        state.update=JSON.parse(InkDeskBridge.updateState());
+        if(state.update?.autoCheck&&InkDeskBridge.checkUpdate)InkDeskBridge.checkUpdate(false);
+      }
+    }
     refreshRows(isPhone?JSON.parse(InkDeskBridge.load()):await api('load'));
     render();flush();setInterval(poll,2400);poll();
   }catch(e){$('#app').innerHTML=`<main><h2>书库暂时无法打开</h2><p>${esc(e.message)}。请保留本机数据，重新启动拾墨。</p></main>`}

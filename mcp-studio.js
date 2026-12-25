@@ -277,10 +277,22 @@ module.exports = function registerStudio(add) {
       const list = (scenesByChapter.get(ch.id) || []).map(formatScene);
       const ownWords = count(ch.body);
       const sceneWords = list.reduce((n, x) => n + x.words, 0);
+      const beats = Array.isArray(ch.meta?.beats) ? ch.meta.beats : [];
       return {
         id: ch.id, rev: ch.rev, title: ch.title, tag: ch.tag, order: ch.order,
         ownWords, words: ownWords + sceneWords, sceneCount: list.length,
-        preview: clip(ch.body, 80), meta: ch.meta || {}, scenes: list,
+        preview: clip(ch.body, 80), meta: ch.meta || {},
+        outline: {
+          summary: ch.meta?.summary || '',
+          goal: ch.meta?.goal || '',
+          hook: ch.meta?.hook || '',
+          status: ch.meta?.status || 'draft',
+          targetWords: Number(ch.meta?.targetWords) || 0,
+          beatCount: beats.length,
+          doneBeats: beats.filter(x => x.done).length,
+          beats,
+        },
+        scenes: list,
       };
     };
 
@@ -977,5 +989,305 @@ module.exports = function registerStudio(add) {
     const next = ctx.edit(c, { meta: { version: '1.0', nodes: m.nodes, edges } });
     ctx.commit([next]);
     return { canvasId: next.id, rev: next.rev, removedEdgeId: a.edgeId, edgeCount: edges.length };
+  });
+
+  // ==================== 6. 章节细纲 / 节拍表 (6 tools) ====================
+  const beatSchema = {
+    type: 'object',
+    properties: {
+      id: str('节拍 ID（新增时可省略自动生成）', 100),
+      title: { ...str('节拍标题（如：起·雨夜异响）', 200), minLength: 1 },
+      summary: str('节拍内容、冲突与推进要点', 4000),
+      pov: str('视角人物（POV）', 100),
+      location: str('地点', 120),
+      roleIds: { type: 'array', items: id('出场角色 ID'), maxItems: 50, description: '关联角色 ID 列表' },
+      foreshadowIds: { type: 'array', items: id('关联伏笔 ID'), maxItems: 50, description: '关联埋设/回收的伏笔 ID 列表' },
+      done: bool('该节拍是否已写完'),
+      sceneId: str('已转换关联的场景 ID', 100),
+    },
+  };
+
+  function normalizeBeat(input, fallbackId) {
+    const title = String(input.title || '').trim();
+    if (!title) throw Error('细纲节拍标题不能为空');
+    const beat = {
+      id: input.id ? String(input.id).slice(0, 100) : fallbackId,
+      title: title.slice(0, 200),
+      summary: String(input.summary || '').trim().slice(0, 4000),
+      done: input.done === true,
+    };
+    if (input.pov && String(input.pov).trim()) beat.pov = String(input.pov).trim().slice(0, 100);
+    if (input.location && String(input.location).trim()) beat.location = String(input.location).trim().slice(0, 120);
+    if (Array.isArray(input.roleIds) && input.roleIds.length) beat.roleIds = [...new Set(input.roleIds)];
+    if (Array.isArray(input.foreshadowIds) && input.foreshadowIds.length) beat.foreshadowIds = [...new Set(input.foreshadowIds)];
+    if (input.sceneId && String(input.sceneId).trim()) beat.sceneId = String(input.sceneId).trim().slice(0, 100);
+    return beat;
+  }
+
+  function formatChapterOutline(ctx, ch) {
+    const m = ch.meta && typeof ch.meta === 'object' ? ch.meta : {};
+    const beats = Array.isArray(m.beats) ? m.beats : [];
+    const childScenes = ctx.records.filter(r => r.type === 'scene' && !r.deleted && r.bookId === ch.bookId && r.meta?.chapterId === ch.id);
+    const words = count(ch.body) + childScenes.reduce((n, s) => n + count(s.body), 0);
+    const targetWords = Number(m.targetWords) || 0;
+    const doneBeats = beats.filter(b => b.done).length;
+    return {
+      bookId: ch.bookId, nodeId: ch.id, rev: ch.rev, title: ch.title, volume: ch.tag,
+      words, targetWords,
+      wordProgress: targetWords > 0 ? Math.min(100, Math.round((words / targetWords) * 100)) : null,
+      status: m.status || 'draft',
+      summary: m.summary || '',
+      goal: m.goal || '',
+      hook: m.hook || '',
+      outlineMarkdown: m.outlineMarkdown || '',
+      beatCount: beats.length,
+      doneBeats,
+      beats,
+    };
+  }
+
+  function getChapter(ctx, bookId, nodeId) {
+    getBook(ctx, bookId);
+    const ch = getByType(ctx, nodeId, 'chapter');
+    if (ch.bookId !== bookId) throw Error('章节不属于指定作品');
+    return ch;
+  }
+
+  read('chapter_outline_read', '读取指定章节的完整细纲：本章梗概、目标、章末钩子、目标字数、完成进度、全部细纲节拍与长细纲备注。', {
+    bookId: id('作品 ID'),
+    nodeId: id('章节 ID'),
+  }, ['bookId', 'nodeId'], (a, ctx) => formatChapterOutline(ctx, getChapter(ctx, a.bookId, a.nodeId)));
+
+  write('chapter_outline_update', '更新章节细纲的梗概、目标、章末钩子、目标字数、写作状态、自由 Markdown 细纲或整体替换节拍列表，支持 expectedRev。', {
+    bookId: id('作品 ID'),
+    nodeId: id('章节 ID'),
+    summary: str('本章核心梗概', 2000),
+    goal: str('本章主角目标/核心冲突', 1000),
+    hook: str('章末悬念/断章钩子', 1000),
+    status: choice('章节状态', sceneStatuses),
+    targetWords: { type: 'integer', minimum: 0, maximum: 500000, description: '目标字数（0 表示不设目标）' },
+    outlineMarkdown: str('自由格式长细纲备注（Markdown）', 200000),
+    beats: { type: 'array', items: beatSchema, maxItems: 200, description: '可选，整体替换细纲节拍列表' },
+    ...expected,
+  }, ['bookId', 'nodeId'], (a, ctx) => {
+    const ch = getChapter(ctx, a.bookId, a.nodeId);
+    checkRev(ch, a.expectedRev);
+    const meta = { ...(ch.meta || {}) };
+    let changed = false;
+    for (const k of ['summary', 'goal', 'hook', 'status', 'outlineMarkdown']) {
+      if (a[k] !== undefined) {
+        meta[k] = k === 'outlineMarkdown' ? a[k] : a[k].trim();
+        changed = true;
+      }
+    }
+    if (a.targetWords !== undefined) { meta.targetWords = a.targetWords; changed = true; }
+    if (a.beats !== undefined) {
+      const normalized = a.beats.map(b => normalizeBeat(b, 'bt_' + ctx.id()));
+      if (new Set(normalized.map(b => b.id)).size !== normalized.length) throw Error('细纲节拍 ID 不能重复');
+      meta.beats = normalized;
+      changed = true;
+    }
+    if (!changed) throw Error('请指定要修改的细纲字段');
+    const next = ctx.edit(ch, { meta });
+    ctx.commit([next]);
+    return formatChapterOutline(ctx, next);
+  });
+
+  write('chapter_beat_upsert', '在章节细纲中新增或修改单条节拍（传已有 id 则更新，省略则新建），可指定插入位置 index，支持 expectedRev。', {
+    bookId: id('作品 ID'),
+    nodeId: id('章节 ID'),
+    beat: { ...beatSchema, required: ['title'], description: '细纲节拍定义' },
+    index: { type: 'integer', minimum: 0, maximum: 200, description: '可选，新增节拍时的插入下标' },
+    ...expected,
+  }, ['bookId', 'nodeId', 'beat'], (a, ctx) => {
+    const ch = getChapter(ctx, a.bookId, a.nodeId);
+    checkRev(ch, a.expectedRev);
+    const meta = { ...(ch.meta || {}) };
+    const beats = Array.isArray(meta.beats) ? meta.beats.map(b => ({ ...b })) : [];
+    const idx = a.beat.id ? beats.findIndex(b => b.id === a.beat.id) : -1;
+    const base = idx >= 0 ? beats[idx] : {};
+    const normalized = normalizeBeat({ ...base, ...a.beat }, idx >= 0 ? base.id : 'bt_' + ctx.id());
+    if (idx >= 0) {
+      beats[idx] = normalized;
+    } else {
+      if (beats.length >= 200) throw Error('单章细纲节拍不能超过 200 条');
+      const pos = a.index !== undefined ? Math.min(a.index, beats.length) : beats.length;
+      beats.splice(pos, 0, normalized);
+    }
+    meta.beats = beats;
+    const next = ctx.edit(ch, { meta });
+    ctx.commit([next]);
+    return { ...formatChapterOutline(ctx, next), created: idx < 0, beat: normalized };
+  });
+
+  write('chapter_beat_delete', '删除章节细纲中的指定节拍，支持 expectedRev。', {
+    bookId: id('作品 ID'),
+    nodeId: id('章节 ID'),
+    beatId: id('待删除节拍 ID'),
+    ...expected,
+  }, ['bookId', 'nodeId', 'beatId'], (a, ctx) => {
+    const ch = getChapter(ctx, a.bookId, a.nodeId);
+    checkRev(ch, a.expectedRev);
+    const meta = { ...(ch.meta || {}) };
+    const prev = Array.isArray(meta.beats) ? meta.beats : [];
+    const beats = prev.filter(b => b.id !== a.beatId);
+    if (beats.length === prev.length) throw Error('章节细纲中找不到指定节拍');
+    meta.beats = beats;
+    const next = ctx.edit(ch, { meta });
+    ctx.commit([next]);
+    return { ...formatChapterOutline(ctx, next), removedBeatId: a.beatId };
+  });
+
+  write('chapter_beats_reorder', '原子重排章节细纲中全部节拍的先后顺序，支持 expectedRev。', {
+    bookId: id('作品 ID'),
+    nodeId: id('章节 ID'),
+    beatIds: { type: 'array', items: id('节拍 ID'), minItems: 1, maxItems: 200, description: '完整节拍 ID 顺序数组' },
+    ...expected,
+  }, ['bookId', 'nodeId', 'beatIds'], (a, ctx) => {
+    const ch = getChapter(ctx, a.bookId, a.nodeId);
+    checkRev(ch, a.expectedRev);
+    const meta = { ...(ch.meta || {}) };
+    const prev = Array.isArray(meta.beats) ? meta.beats : [];
+    const byId = new Map(prev.map(b => [b.id, b]));
+    if (byId.size !== a.beatIds.length || new Set(a.beatIds).size !== byId.size || !a.beatIds.every(k => byId.has(k))) {
+      throw Error('必须包含该章节全部细纲节拍且不得重复');
+    }
+    meta.beats = a.beatIds.map(k => byId.get(k));
+    const next = ctx.edit(ch, { meta });
+    ctx.commit([next]);
+    return formatChapterOutline(ctx, next);
+  });
+
+  write('chapter_outline_to_scenes', '按章节细纲的节拍一键生成对应的场景（scene）节点，已转换过的节拍会自动跳过不重复创建。', {
+    bookId: id('作品 ID'),
+    nodeId: id('章节 ID'),
+    onlyPending: bool('为 true 时仅转换尚未标记完成的节拍'),
+    ...expected,
+  }, ['bookId', 'nodeId'], (a, ctx) => {
+    const ch = getChapter(ctx, a.bookId, a.nodeId);
+    checkRev(ch, a.expectedRev);
+    const meta = { ...(ch.meta || {}) };
+    const beats = Array.isArray(meta.beats) ? meta.beats.map(b => ({ ...b })) : [];
+    if (!beats.length) throw Error('该章节还没有细纲节拍，请先添加细纲节拍');
+    const existingScenes = ctx.records.filter(r => r.type === 'scene' && !r.deleted && r.bookId === a.bookId && r.meta?.chapterId === ch.id);
+    const existingIds = new Set(existingScenes.map(s => s.id));
+    let nextOrder = existingScenes.reduce((m, s) => Math.max(m, s.order), 0);
+    const createdScenes = [];
+    for (const beat of beats) {
+      if (beat.sceneId && existingIds.has(beat.sceneId)) continue;
+      if (a.onlyPending && beat.done) continue;
+      nextOrder++;
+      const sMeta = {
+        chapterId: ch.id,
+        status: beat.done ? 'draft' : 'outline',
+        ...(beat.pov ? { pov: beat.pov } : {}),
+        ...(beat.location ? { location: beat.location } : {}),
+        ...(beat.summary ? { goal: beat.summary.slice(0, 500) } : {}),
+        ...(Array.isArray(beat.roleIds) && beat.roleIds.length ? { roleIds: [...beat.roleIds] } : {}),
+      };
+      const row = ctx.create('scene', {
+        bookId: a.bookId, title: beat.title, tag: beat.pov || '',
+        body: '', order: nextOrder, meta: sMeta,
+      });
+      beat.sceneId = row.id;
+      createdScenes.push(row);
+    }
+    if (!createdScenes.length) return { bookId: a.bookId, nodeId: ch.id, rev: ch.rev, createdCount: 0, scenes: [] };
+    meta.beats = beats;
+    const nextCh = ctx.edit(ch, { meta });
+    ctx.commit([nextCh, ...createdScenes]);
+    return {
+      bookId: a.bookId, nodeId: nextCh.id, rev: nextCh.rev,
+      createdCount: createdScenes.length,
+      scenes: createdScenes.map(s => ({ sceneId: s.id, title: s.title, order: s.order, meta: s.meta })),
+    };
+  });
+
+  // ==================== 7. 角色卡图片（头像与图集，3 tools） ====================
+  const IMAGE_DATA_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+  const MAX_IMAGE_CHARS = 1100000; // ~800 KB binary
+
+  function validateImageDataUrl(raw) {
+    const s = String(raw || '').trim();
+    if (!IMAGE_DATA_RE.test(s)) throw Error('仅支持 png、jpeg、webp 或 gif 格式的 Base64 Data URL');
+    if (s.length > MAX_IMAGE_CHARS) throw Error('单张图片编码不能超过 800 KB，请适当压缩后再上传');
+    return s;
+  }
+
+  function roleImagesInfo(role, includeData = false) {
+    const m = role.meta && typeof role.meta === 'object' ? role.meta : {};
+    const list = Array.isArray(m.images) ? m.images : [];
+    const avatar = typeof m.avatar === 'string' && IMAGE_DATA_RE.test(m.avatar) ? m.avatar : (list[0]?.dataUrl || '');
+    return {
+      roleId: role.id, bookId: role.bookId, rev: role.rev, name: role.title,
+      hasAvatar: !!avatar,
+      ...(includeData && avatar ? { avatar } : {}),
+      count: list.length,
+      images: list.map(img => ({
+        id: img.id, caption: img.caption || '',
+        mime: (/^data:(image\/[a-z]+);/.exec(img.dataUrl || '') || [])[1] || 'image/jpeg',
+        bytes: Math.floor(((img.dataUrl || '').split(',')[1] || '').length * 0.75),
+        isAvatar: !!avatar && img.dataUrl === avatar,
+        created: img.created || 0,
+        ...(includeData ? { dataUrl: img.dataUrl } : {}),
+      })),
+    };
+  }
+
+  read('role_images_list', '列出指定角色卡的头像与配图元数据，传 includeData: true 时包含 Base64 dataUrl。', {
+    roleId: id('角色 ID'),
+    includeData: bool('是否返回完整图片 Base64 dataUrl，默认 false'),
+  }, ['roleId'], (a, ctx) => roleImagesInfo(getByType(ctx, a.roleId, 'role'), a.includeData === true));
+
+  write('role_image_add', '为角色卡添加一张图片（png/jpeg/webp/gif Base64 Data URL，单张上限 800 KB，单角色最多 8 张），支持 expectedRev。', {
+    roleId: id('角色 ID'),
+    dataUrl: { type: 'string', description: '图片 Base64 Data URL（data:image/png|jpeg|webp|gif;base64,...）', minLength: 30, maxLength: MAX_IMAGE_CHARS },
+    caption: str('图片说明（如：正装立绘、战损造型）', 200),
+    setAsAvatar: bool('是否设为角色主头像（首张图片默认设为主头像）'),
+    ...expected,
+  }, ['roleId', 'dataUrl'], (a, ctx) => {
+    const role = getByType(ctx, a.roleId, 'role');
+    checkRev(role, a.expectedRev);
+    const dataUrl = validateImageDataUrl(a.dataUrl);
+    const m = { ...(role.meta || {}) };
+    const images = Array.isArray(m.images) ? m.images.map(x => ({ ...x })) : [];
+    if (images.length >= 8) throw Error('单个角色卡最多保存 8 张图片');
+    const img = { id: 'img_' + ctx.id(), caption: (a.caption || '').trim(), dataUrl, created: Date.now() };
+    images.push(img);
+    m.images = images;
+    if (a.setAsAvatar === true || !m.avatar) m.avatar = dataUrl;
+    const next = ctx.edit(role, { meta: m });
+    ctx.commit([next]);
+    return { ...roleImagesInfo(next, false), addedImageId: img.id };
+  });
+
+  write('role_image_update', '修改角色卡指定图片的说明、切换为主头像，或传 remove: true 删除该图片，支持 expectedRev。', {
+    roleId: id('角色 ID'),
+    imageId: id('图片 ID'),
+    caption: str('更新图片说明', 200),
+    setAsAvatar: bool('将该图片设为角色主头像'),
+    remove: bool('为 true 时从角色卡删除该图片'),
+    ...expected,
+  }, ['roleId', 'imageId'], (a, ctx) => {
+    const role = getByType(ctx, a.roleId, 'role');
+    checkRev(role, a.expectedRev);
+    const m = { ...(role.meta || {}) };
+    const images = Array.isArray(m.images) ? m.images.map(x => ({ ...x })) : [];
+    const idx = images.findIndex(x => x.id === a.imageId);
+    if (idx < 0) throw Error('角色卡中找不到指定图片');
+    if (a.remove === true) {
+      const removed = images.splice(idx, 1)[0];
+      m.images = images;
+      if (m.avatar === removed.dataUrl) m.avatar = images[0]?.dataUrl || '';
+      if (!m.avatar) delete m.avatar;
+    } else {
+      if (a.caption !== undefined) images[idx].caption = a.caption.trim();
+      if (a.setAsAvatar === true) m.avatar = images[idx].dataUrl;
+      if (a.caption === undefined && a.setAsAvatar !== true) throw Error('请指定 caption、setAsAvatar 或 remove');
+      m.images = images;
+    }
+    const next = ctx.edit(role, { meta: m });
+    ctx.commit([next]);
+    return roleImagesInfo(next, false);
   });
 };

@@ -1,7 +1,7 @@
 'use strict';
 
 // The same registry powers offline discovery in mcp.js and validation on the live desktop.
-const version='1.2.0';
+const version='1.3.0';
 const registry=new Map();
 const validate=(value,schema,field)=>{
   const {type}=schema;
@@ -60,6 +60,20 @@ add('pairing_cancel','取消本次手机配对申请，保留之前已配对的�
 add('pairing_confirm','确认用户手机显示的 8 位配对码。允许该设备同步全部书库，替换原配对。须由用户核对并明确授权。',
   {code:{type:'string',minLength:8,maxLength:8}},['code'],({code},c)=>lan(c,'accept',code.toUpperCase()),'destructive');
 add('sync_unpair','解除电脑与当前手机的配对。两端本机书库不删除。',{},[],(_,c)=>lan(c,'forget'),'destructive');
+add('update_check','读取 GitHub 仓库最新 Release（默认 Jius99/InkDesk），对比当前版本并返回更新日志、安装包链接与 SHA-256。',
+  {force:{type:'boolean',description:'是否忽略 6 小时缓存强制刷新'}},[],
+  ({force},c)=>c.update.check(force===true),'read');
+add('update_config_get','查看当前 GitHub 自动检查更新设置、仓库地址与上次检查结果。',{},[],
+  (_,c)=>c.update.summary(),'read');
+add('update_config_set','修改自动读取 GitHub 更新开关、仓库地址（owner/repo）或忽略指定版本标签。',
+  {autoCheck:{type:'boolean',description:'启动时自动检查更新'},
+   repo:{type:'string',minLength:3,maxLength:201,description:'GitHub 仓库，如 Jius99/InkDesk'},
+   ignoredTag:{type:'string',maxLength:64,description:'忽略提示的版本标签，传空串取消忽略'}},[],
+  (args,c)=>c.update.setConfig(args),'write');
+add('update_download','下载最新 GitHub Release 的安装包到本机 updates 目录，并自动校验 SHA-256 哈希。',
+  {target:{type:'string',enum:['windows','android'],description:'下载目标平台包，默认 windows'},
+   assetName:{type:'string',minLength:1,maxLength:180,description:'可选，精确指定 Release 附件文件名'}},[],
+  (args,c)=>c.update.download(args),'write');
 
 function tools(readOnly=false){
   return [...registry.values()].filter(t=>!readOnly||t.mode==='read').map(t=>t.spec);

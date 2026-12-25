@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="#f8f8f4">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'">
 <title>拾墨 · 私人写作台</title>
 <link rel="icon" href="icon.png"><link rel="stylesheet" href="app.css">
 <script defer src="icons.js"></script><script defer src="studio.js"></script><script defer src="app.js"></script>
@@ -13,4 +13,5 @@
 <div id="overlay" hidden><div id="modal" role="dialog" aria-modal="true"></div></div>
 <div role="status" id="toast" hidden></div>
 <input type="file" id="importer" hidden accept=".md,.txt,.json,.canvas">
+<input type="file" id="imgPicker" hidden accept="image/png,image/jpeg,image/webp,image/gif">
 </body></html>

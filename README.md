@@ -1,4 +1,4 @@
-# 拾墨 1.2
+# 拾墨 1.3
 
 给个人使用的本地写作台。使用方式见 [使用说明](使用说明.txt)，版本变更见 [更新日志](CHANGELOG.md)。预览图来自独立测试库，正式书库初始为空。
 
@@ -6,16 +6,17 @@
 
 在 [Releases](https://github.com/Jius99/InkDesk/releases) 下载 Windows 便携包或 Android APK。Windows 完整解压后双击「拾墨.exe」。从旧版升级前，请从托盘退出旧程序。安卓可以保留原数据覆盖安装。
 
-1.2 版在原有离线灵感、章节、人物、设定、时间线与全库搜索基础上，新增五大创作工坊模块，全部支持桌面与安卓端同步及本机 MCP 读写：
-- **卷章场景树**：支持「分卷 → 章节 → 场景」三级折叠大纲、分卷纲要、场景 POV/地点/冲突/状态标记、自动汇总字数与拼书导出。
+1.3 版在离线灵感、章节、人物、设定、时间线与全库搜索基础上，提供完整的长篇创作工坊与 GitHub 自动更新能力，全部支持桌面与安卓端同步及本机 MCP 读写：
+- **卷章场景树与章节细纲**：支持「分卷 → 章节 → 场景」三级折叠大纲、每章独立细纲与写作编辑器右侧实时分栏细纲（本章梗概、主角目标、章末钩子、目标字数进度条、逐条节拍勾选排序与一键转为场景）。
 - **无限故事画布**：兼容开放格式 [JSON Canvas 1.0](https://jsoncanvas.org/)，支持自由平移缩放、文本卡、分组框、书库记录引用卡、因果连线以及标准 `.canvas` 导入导出。
-- **人物关系图**：交互式 SVG 人物网络画布，支持拖拽定位、阵营分组着色、单向/双向/无向实虚线关系、点击高亮邻接网络、自动排布与 SVG 导出。
+- **人物卡图片与关系图**：角色卡支持上传主头像与最多 8 张配图（PNG / JPG / WebP / GIF 自动压缩并离线双端同步）；交互式 SVG 人物关系图同步展示角色头像，支持拖拽定位、阵营分组着色、单向/双向/无向实虚线关系、点击高亮邻接网络、自动排布与 SVG 导出。
 - **伏笔追踪**：记录伏笔状态（未回收 / 推进中 / 已回收 / 已废弃）、重要度、埋设与回收章节跳转、推进线索时间轴及看板提醒。
 - **跨书共享世界观**：创建独立共享世界观供多部作品绑定，一键跨书共享设定、人物、关系图、时间线、伏笔与画布。
+- **GitHub 自动检查更新**：桌面端与安卓端自动读取 GitHub Releases 最新版本、展示更新日志并弹出非侵入式更新提醒；桌面端支持一键下载安装包并自动校验 SHA-256 哈希，离线环境静默降级不阻塞写作。
 
 ### 本机 MCP
 
-Windows 端共提供 **88 个工具**，也可用 `--read-only` 仅开放 **34 个查询工具**。打开「同步与备份 → Agent 接口」复制本机配置，详见 [MCP 接入和工具列表](MCP.md)。应用没有内置模型、AI 生成按钮或模型密钥。Agent 的网络请求取决于你使用的外部客户端。
+Windows 端共提供 **101 个工具**，也可用 `--read-only` 仅开放 **38 个查询工具**。打开「同步与备份 → Agent 接口」复制本机配置，详见 [MCP 接入和工具列表](MCP.md)。应用没有内置模型、AI 生成按钮或模型密钥。Agent 的网络请求取决于你使用的外部客户端。
 
 ## GitHub 选型记录
 
@@ -27,7 +28,9 @@ Windows 端共提供 **88 个工具**，也可用 `--read-only` 仅开放 **34 �
 | [JSON Canvas](https://github.com/obsidianmd/jsoncanvas) · MIT | 开放的无限画布数据结构（`nodes` / `edges` / 分组与配色预设） | 直接采用 JSON Canvas 1.0 数据规范实现「无限故事画布」，支持标准 `.canvas` 文件导入导出并与 Obsidian 等生态互通。 |
 | [NovelGraph](https://github.com/GargantuaZ/NovelGraph) · MIT | 小说人物关系无边界画布、阵营着色、多向实虚线与邻接高亮 | 保留拾墨「零前端构建 + 离线 WebView APK」约束，以纯原生 JS + SVG 独立实现人物关系图。 |
 | [MoShen 墨参](https://github.com/M1r0er/moshen) · MIT | 个人本地优先写作台，把伏笔追踪、关系星图与资料整理交给 Agent 而不代笔 | 保持不内置 AI 模型与密钥的原则，将伏笔追踪、关系图、世界观、画布和场景树全部开放为本机 MCP 工具。 |
-| [Kindling](https://github.com/smith-and-web/kindling) · MIT & [51mazi](https://github.com/xiaoshengxianjun/51mazi) · MIT | 卷-章-场景树状大纲、关系图谱与多书共享设定集交互 | 保持现有 `version: 1` 统一记录与离线冲突合并模型，平滑扩展 6 类工坊记录与可选 `meta` 字段。 |
+| [Kindling](https://github.com/smith-and-web/kindling) · MIT & [51mazi](https://github.com/xiaoshengxianjun/51mazi) · MIT | 卷-章-场景树状大纲、写作时常驻大纲分栏与多书共享设定集交互 | 保持现有 `version: 1` 统一记录与离线冲突合并模型，平滑扩展工坊记录、章节细纲分栏与可选 `meta` 字段。 |
+| [novel-outline-craft](https://github.com/CrazyDave12138/novel-outline-craft) · MIT | 中文网文逐章细纲结构（本章目标、节拍拆分、出场人物、伏笔呼应、章末钩子） | 在每章 `meta` 内落地结构化细纲节拍与一键转场景工具，支持全文检索、双端同步与 MCP 全量读写。 |
+| [update-electron-app](https://github.com/electron/update-electron-app) · MIT & [BlueTodo-Monitor](https://github.com/bray8en-ux/BlueTodo-Monitor) · MIT | 基于 GitHub Releases API 的轻量级更新检测与 SHA-256 校验思路 | 不引入 Electron，分别以零依赖 `updater.js`（Node.js）和 `Updater.java`（Android）实现后端/原生检查与校验下载，保持前端 CSP 零外链。 |
 
 功能设计参考以上项目的公开说明。写作、同步与启动器代码独立实现。界面图标来自 Lucide，许可见 [THIRD-PARTY.txt](web/THIRD-PARTY.txt)。便携版附带 Node.js 及其授权文件。
 

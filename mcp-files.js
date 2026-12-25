@@ -157,6 +157,12 @@ function remapMeta(meta, remap) {
   if (Array.isArray(m.roleIds)) m.roleIds = m.roleIds.map(mapId);
   if (Array.isArray(m.clues)) m.clues.forEach(c => { if (c && c.chapterId) c.chapterId = mapId(c.chapterId); });
   if (Array.isArray(m.nodes)) m.nodes.forEach(n => { if (n && n.refId) n.refId = mapId(n.refId); });
+  if (Array.isArray(m.beats)) m.beats.forEach(b => {
+    if (!b) return;
+    if (b.sceneId) b.sceneId = mapId(b.sceneId);
+    if (Array.isArray(b.roleIds)) b.roleIds = b.roleIds.map(mapId);
+    if (Array.isArray(b.foreshadowIds)) b.foreshadowIds = b.foreshadowIds.map(mapId);
+  });
   return m;
 }
 function copyInto(ctx, records, suffix) {

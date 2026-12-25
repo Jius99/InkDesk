@@ -3,15 +3,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
-const { randomBytes } = require('node:crypto');
+const { randomBytes, createHash } = require('node:crypto');
 const mcp = require('../mcp-tools');
 const { merge } = require('../merge');
+const { createUpdater, compareVersions } = require('../updater');
 
 const studioTools = [
   'universes_list', 'universe_read', 'universe_create', 'universe_update', 'book_bind_universe', 'record_share_to_universe',
@@ -19,6 +21,9 @@ const studioTools = [
   'foreshadows_list', 'foreshadow_read', 'foreshadow_create', 'foreshadow_update', 'foreshadow_add_clue',
   'character_graph_get', 'relations_list', 'relation_create', 'relation_update', 'role_layout_update',
   'canvases_list', 'canvas_read', 'canvas_create', 'canvas_update', 'canvas_node_upsert', 'canvas_node_delete', 'canvas_edge_upsert', 'canvas_edge_delete',
+  'chapter_outline_read', 'chapter_outline_update', 'chapter_beat_upsert', 'chapter_beat_delete', 'chapter_beats_reorder', 'chapter_outline_to_scenes',
+  'role_images_list', 'role_image_add', 'role_image_update',
+  'update_check', 'update_config_get', 'update_config_set', 'update_download',
 ];
 
 function createHarness(t) {
@@ -29,10 +34,15 @@ function createHarness(t) {
       fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 });
     }
   });
-  let records = [], seq = 1, time = 1000;
+  let records = [], seq = 1, time = 1000, updCfg = {};
   const id = () => 'st_' + seq++;
+  const updater = createUpdater({
+    currentVersion: mcp.version, home,
+    getConfig: () => updCfg,
+    saveConfig: u => { updCfg = u; },
+  });
   const ctx = {
-    home, id,
+    home, id, update: updater,
     get records() { return records; },
     state: () => ({ on: false, addresses: [], paired: false, until: 0, code: '', lastSync: 0, error: '', stamp: 's1', mcp: { name: 'test', lastSeen: 0, tools: mcp.tools().length } }),
     create(type, patch) {
@@ -58,11 +68,11 @@ function createHarness(t) {
   return { call, ctx, home };
 }
 
-test('全部 88 个 MCP 工具注册完整，33 个工坊工具严格遵守只读隔离与并发控制', t => {
+test('全部 101 个 MCP 工具注册完整，46 个工坊与更新工具严格遵守只读隔离与并发控制', t => {
   const all = mcp.tools(false);
   const ro = mcp.tools(true);
-  assert.equal(all.length, 88);
-  assert.equal(ro.length, 34);
+  assert.equal(all.length, 101);
+  assert.equal(ro.length, 38);
   for (const name of studioTools) {
     const spec = all.find(x => x.name === name);
     assert.ok(spec, '缺少工坊工具 ' + name);
@@ -133,6 +143,19 @@ test('全部 88 个 MCP 工具注册完整，33 个工坊工具严格遵守只�
   assert.equal(graph.edges[0].label, '宿敌兼引路人');
   assert.equal(call('relations_list', { bookId: b1.id, roleId: r1.id }).total, 1);
 
+  // 4.5 角色卡图片（头像与图集，拒绝 SVG 脚本）
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  assert.throws(() => call('role_image_add', { roleId: r1.id, dataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' }), /仅支持/);
+  const img1 = call('role_image_add', { roleId: r1.id, dataUrl: tinyPng, caption: '正装立绘' });
+  assert.equal(img1.count, 1);
+  assert.equal(img1.hasAvatar, true);
+  const img2 = call('role_image_add', { roleId: r1.id, dataUrl: tinyPng, caption: '夜战造型', expectedRev: img1.rev });
+  const imgUpd = call('role_image_update', { roleId: r1.id, imageId: img2.addedImageId, caption: '战损版', setAsAvatar: true, expectedRev: img2.rev });
+  assert.equal(imgUpd.images.find(x => x.id === img2.addedImageId).caption, '战损版');
+  assert.equal(call('role_images_list', { roleId: r1.id, includeData: true }).avatar, tinyPng);
+  const imgDel = call('role_image_update', { roleId: r1.id, imageId: img1.addedImageId, remove: true, expectedRev: imgUpd.rev });
+  assert.equal(imgDel.count, 1);
+
   // 5. 无限故事画布 (JSON Canvas 1.0)
   const cv = call('canvas_create', { bookId: b1.id, title: '主线情节白板', tag: '大纲' });
   const n1 = call('canvas_node_upsert', { canvasId: cv.canvasId, node: { type: 'text', x: 0, y: 0, width: 240, height: 120, title: '开篇钩子', text: '旧城停电', color: '4' }, expectedRev: cv.rev });
@@ -148,6 +171,38 @@ test('全部 88 个 MCP 工具注册完整，33 个工坊工具严格遵守只�
   call('canvas_update', { canvasId: cv.canvasId, title: '主线情节白板·定稿', expectedRev: nDel.rev });
   assert.equal(call('canvas_read', { canvasId: cv.canvasId }).nodes.length, 1);
 
+  // 5.5 章节细纲（梗概、节拍增删改排、一键转场景幂等）
+  const out0 = call('chapter_outline_update', {
+    bookId: b1.id, nodeId: ch1.id,
+    summary: '主角在旧城雨夜发现时间异常的挂钟',
+    goal: '查清修车铺为何出现倒转的钟声',
+    hook: '来客亮出一模一样的青铜怀表',
+    targetWords: 3000, status: 'draft',
+    outlineMarkdown: '## 氛围\n潮湿、霓虹与铁锈味。',
+  });
+  assert.equal(out0.targetWords, 3000);
+  const bt1 = call('chapter_beat_upsert', {
+    bookId: b1.id, nodeId: ch1.id, expectedRev: out0.rev,
+    beat: { title: '起·听见异响', summary: '铁皮棚外传来缓慢钟声', pov: '林北', location: '修车铺', roleIds: [r1.id], foreshadowIds: [fs1.id] },
+  });
+  const bt2 = call('chapter_beat_upsert', {
+    bookId: b1.id, nodeId: ch1.id, expectedRev: bt1.rev,
+    beat: { title: '承·神秘访客', summary: '雨衣人推门亮出怀表', pov: '林北', done: true },
+  });
+  const btReordered = call('chapter_beats_reorder', {
+    bookId: b1.id, nodeId: ch1.id, expectedRev: bt2.rev, beatIds: [bt2.beat.id, bt1.beat.id],
+  });
+  assert.deepEqual(btReordered.beats.map(x => x.id), [bt2.beat.id, bt1.beat.id]);
+  const toScenes = call('chapter_outline_to_scenes', { bookId: b1.id, nodeId: ch1.id, expectedRev: btReordered.rev });
+  assert.equal(toScenes.createdCount, 2);
+  // 幂等验证：再次调用不重复生成场景
+  assert.equal(call('chapter_outline_to_scenes', { bookId: b1.id, nodeId: ch1.id }).createdCount, 0);
+  assert.equal(call('search', { query: '铁皮棚外传来缓慢钟声', type: 'chapter' }).total, 1);
+  assert.equal(call('search', { query: '铁皮棚外传来缓慢钟声' }).total, 2);
+  const btDel = call('chapter_beat_delete', { bookId: b1.id, nodeId: ch1.id, beatId: bt2.beat.id, expectedRev: toScenes.rev });
+  assert.equal(btDel.beatCount, 1);
+  assert.equal(call('chapter_outline_read', { bookId: b1.id, nodeId: ch1.id }).beats[0].id, bt1.beat.id);
+
   // 6. 备份导入 ID 重映射验证
   const bk = call('backup_create', { fileName: 'studio-full.json' });
   const imp = call('backup_import', { fileName: bk.fileName, source: 'exports' });
@@ -155,7 +210,74 @@ test('全部 88 个 MCP 工具注册完整，33 个工坊工具严格遵守只�
   const importedBooks = imp.books;
   assert.equal(importedBooks.length, 2);
   const importedTree = call('story_tree', { bookId: importedBooks[0].id });
-  assert.equal(importedTree.totalScenes, 2);
+  assert.equal(importedTree.totalScenes, 4);
+  assert.equal(importedTree.volumes[0].chapters[0].outline.beatCount, 1);
+});
+
+test('GitHub 自动更新检查、SHA-256 校验下载与防篡改拦截（本地模拟 GitHub Releases）', async t => {
+  assert.equal(compareVersions('v1.3.0', '1.2.9'), 1);
+  assert.equal(compareVersions('1.3.0', 'v1.3.0'), 0);
+  assert.equal(compareVersions('1.2.1', '1.3.0'), -1);
+
+  const payload = Buffer.from('mock-windows-portable-zip-bytes');
+  const goodSha = createHash('sha256').update(payload).digest('hex');
+  const badSha = '0'.repeat(64);
+  let tamper = false;
+
+  const mockGh = http.createServer((req, res) => {
+    const base = 'http://127.0.0.1:' + mockGh.address().port;
+    if (req.url === '/releases/latest') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        tag_name: 'v9.9.9',
+        name: '拾墨 v9.9.9',
+        published_at: '2026-12-26T00:00:00Z',
+        html_url: 'https://github.com/Jius99/InkDesk/releases/tag/v9.9.9',
+        body: '测试新版更新说明\n\n### SHA-256\n\n    ' + (tamper ? badSha : goodSha) + '  InkDesk-v9.9.9-Windows-x64.zip\n',
+        assets: [
+          { name: 'InkDesk-v9.9.9-Windows-x64.zip', size: payload.length, browser_download_url: base + '/dl/win.zip' },
+          { name: 'InkDesk-v9.9.9-Android.apk', size: 12, browser_download_url: base + '/dl/app.apk' },
+        ],
+      }));
+      return;
+    }
+    if (req.url === '/dl/win.zip') {
+      res.writeHead(200, { 'Content-Type': 'application/zip' });
+      res.end(payload);
+      return;
+    }
+    res.writeHead(404); res.end();
+  });
+  await once(mockGh.listen(0, '127.0.0.1'), 'listening');
+  const prevUrl = process.env.INKDESK_UPDATE_URL;
+  process.env.INKDESK_UPDATE_URL = 'http://127.0.0.1:' + mockGh.address().port + '/releases/latest';
+  t.after(async () => {
+    if (prevUrl === undefined) delete process.env.INKDESK_UPDATE_URL; else process.env.INKDESK_UPDATE_URL = prevUrl;
+    await new Promise(done => mockGh.close(done));
+  });
+
+  const { call } = createHarness(t);
+  assert.equal(call('update_config_get').autoCheck, true);
+  assert.throws(() => call('update_config_set', { repo: 'bad repo' }), /owner\/repo/);
+  const checked = await call('update_check', { force: true });
+  assert.equal(checked.hasUpdate, true);
+  assert.equal(checked.latestVersion, '9.9.9');
+  assert.equal(checked.assets[0].sha256, goodSha);
+
+  const dl = await call('update_download', { target: 'windows' });
+  assert.equal(dl.verified, true);
+  assert.equal(dl.sha256, goodSha);
+  assert.ok(fs.existsSync(dl.path));
+
+  // 忽略版本后 hasUpdate 为 false，updateAvailable 仍为 true
+  const ignored = call('update_config_set', { ignoredTag: 'v9.9.9' });
+  assert.equal(ignored.hasUpdate, false);
+  assert.equal(ignored.updateAvailable, true);
+
+  // SHA-256 篡改校验拦截
+  tamper = true;
+  await call('update_check', { force: true });
+  await assert.rejects(() => call('update_download', { target: 'windows' }), /SHA-256/);
 });
 
 test('merge.js 支持 meta 字段的深层比较与冲突副本保留', () => {
@@ -243,6 +365,24 @@ test('桌面端与手机端工坊 E2E 交互（共享世界观、卷章场景树
   await page.locator('[data-a="done"]').click();
   await page.locator('.tree-scene', { hasText: '修车铺夜谈' }).waitFor();
 
+  // 1.5 章节细纲：独立细纲弹窗 + 节拍勾选 + 编辑器分栏细纲
+  await page.locator('[data-a="st_ch_outline"]').click();
+  await page.locator('#moOutSummary').fill('雨夜旧城开场');
+  await page.locator('#moOutTarget').fill('3000');
+  await page.locator('[data-a="st_outline_save"]').click();
+  await page.locator('[data-a="st_beat_add"]').click();
+  await page.locator('#btTitle').fill('起·风铃响动');
+  await page.locator('#btSummary').fill('修车铺门口出现来客');
+  await page.locator('[data-a="st_beat_save"]').click();
+  await page.locator('.beat-item', { hasText: '起·风铃响动' }).waitFor();
+  await page.locator('.beat-chk').click();
+  await page.locator('.beat-item.done').waitFor();
+  await page.locator('#modal [data-a="edit"]').click();
+  await page.locator('[data-a="st_ed_outline"]').click();
+  await page.locator('#edOutline', { hasText: '起·风铃响动' }).waitFor();
+  await page.locator('[data-a="done"]').click();
+  await page.locator('.ch-outline-strip', { hasText: '1/1 节拍' }).waitFor();
+
   // 2. 跨书共享世界观
   await page.locator('.side [data-a="nav"][data-id="lore"]').click();
   await page.locator('[data-a="st_univs"]').click();
@@ -262,16 +402,24 @@ test('桌面端与手机端工坊 E2E 交互（共享世界观、卷章场景树
   await page.locator('[data-a="st_fs_clue_save"]').click();
   await page.locator('.clue-row', { hasText: '指针倒转三格' }).waitFor();
 
-  // 4. 人物关系图
+  // 4. 人物卡图片 + 人物关系图
+  const tinyPngBuf = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
   for (const roleName of ['林北', '陈默']) {
     await page.locator('.side [data-a="nav"][data-id="role"]').click();
     await page.locator('header [data-a="new"][data-id="role"]').click();
     await page.locator('#title').fill(roleName);
     await page.locator('#detail').fill('巡夜人');
+    if (roleName === '林北') {
+      const [picker] = await Promise.all([page.waitForEvent('filechooser'), page.locator('[data-a="st_role_img_pick"]').click()]);
+      await picker.setFiles({ name: 'portrait.png', mimeType: 'image/png', buffer: tinyPngBuf });
+      await page.locator('.role-gal-item').waitFor();
+    }
     await page.locator('[data-a="done"]').click();
   }
+  await page.locator('.role-thumb').waitFor();
   await page.locator('.side [data-a="nav"][data-id="relgraph"]').click();
   await page.locator('.rel-node', { hasText: '林北' }).waitFor();
+  await page.locator('.rel-node .rel-avatar img').waitFor();
   await page.locator('[data-a="st_rel_new"]').click();
   await page.locator('#relLabel').fill('搭档');
   await page.locator('[data-a="st_rel_save"]').click();
@@ -291,9 +439,9 @@ test('桌面端与手机端工坊 E2E 交互（共享世界观、卷章场景树
   await page.locator('[data-a="st_cv_node_save"]').click();
   assert.equal(await page.locator('.cv-node').count(), 2);
 
-  // 验证手机端（360px）全部 5 个新视图零横向溢出
+  // 验证手机端（360px）全部新视图与更新页零横向溢出
   await page.setViewportSize({ width: 360, height: 780 });
-  for (const target of ['chapter', 'foreshadow', 'relgraph', 'canvas', 'lore']) {
+  for (const target of ['chapter', 'foreshadow', 'relgraph', 'canvas', 'lore', 'sync']) {
     await page.evaluate(p => document.querySelector('.side [data-a="nav"][data-id="' + p + '"]')?.click(), target);
     await delay(120);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

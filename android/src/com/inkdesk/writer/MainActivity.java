@@ -104,6 +104,24 @@ public final class MainActivity extends Activity {
             try{Store.save(MainActivity.this,new JSONArray(s));return true;}catch(Exception e){return false;}
         }
         @JavascriptInterface public String state(){return Sync.state(MainActivity.this).toString();}
+        @JavascriptInterface public String updateState(){return Updater.state(MainActivity.this).toString();}
+        @JavascriptInterface public void checkUpdate(boolean force){
+            queue.execute(()->{
+                try{JSONObject result=Updater.check(getApplicationContext(),force);
+                    js("window.updateDone && window.updateDone("+result.toString()+")");
+                }catch(Exception e){js("window.updateDone && window.updateDone({error:'检查更新失败'})");}
+            });
+        }
+        @JavascriptInterface public String setUpdateConfig(String json){
+            return Updater.setConfig(getApplicationContext(),json).toString();
+        }
+        @JavascriptInterface public void openReleaseUrl(String url){
+            if(!Updater.isSafeReleaseUrl(url)){say("仅允许打开 GitHub 官方发布链接");return;}
+            runOnUiThread(()->{
+                try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}
+                catch(Exception e){say("无法打开浏览器");}
+            });
+        }
         @JavascriptInterface public void sync(String action,String ip){
             queue.execute(()->{
                 try{JSONObject result=Sync.run(getApplicationContext(),action,ip);
@@ -126,6 +144,12 @@ public final class MainActivity extends Activity {
                 try{startActivityForResult(i,13);}catch(Exception e){say("无法打开文件管理器");}
             });
         }
+        @JavascriptInterface public void pickImage(){
+            runOnUiThread(()->{
+                Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
+                try{startActivityForResult(i,14);}catch(Exception e){say("无法打开相册或文件管理器");}
+            });
+        }
     }
     @Override protected void onActivityResult(int request,int result,Intent i){
         super.onActivityResult(request,result,i);
@@ -143,6 +167,15 @@ public final class MainActivity extends Activity {
                         int n;byte[] bytes=new byte[8192];
                         while((n=s.read(bytes))!=-1){if(buf.size()+n>48*1024*1024)throw new IOException();buf.write(bytes,0,n);}
                         js("window.importInk("+JSONObject.quote(new String(buf.toByteArray(),StandardCharsets.UTF_8))+",'')");
+                    }
+                }else if(request==14){
+                    String mime=getContentResolver().getType(uri);
+                    if(mime==null||!mime.matches("image/(png|jpeg|webp|gif)"))mime="image/jpeg";
+                    try(InputStream s=getContentResolver().openInputStream(uri);ByteArrayOutputStream buf=new ByteArrayOutputStream()){
+                        int n;byte[] bytes=new byte[8192];
+                        while((n=s.read(bytes))!=-1){if(buf.size()+n>12*1024*1024)throw new IOException();buf.write(bytes,0,n);}
+                        String dataUrl="data:"+mime+";base64,"+android.util.Base64.encodeToString(buf.toByteArray(),android.util.Base64.NO_WRAP);
+                        js("window.imagePicked && window.imagePicked("+JSONObject.quote(dataUrl)+")");
                     }
                 }
             }catch(Exception e){say("文件读写失败，请检查文件大小和磁盘空间");}

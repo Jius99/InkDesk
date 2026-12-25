@@ -311,4 +311,65 @@ button:disabled{opacity:.65;cursor:wait}
   .stage{height:clamp(360px,56vh,520px)}
   .univ-bar{padding:12px}
   .pick-sel{max-width:100%}
+  .edit-split.has-outline{flex-direction:column}
+  .ed-outline{width:100%;max-height:44vh;border-left:0;border-top:1px solid var(--line)}
+}
+/* 章节细纲与 GitHub 自动更新 */
+.ch-outline-strip{display:flex;align-items:center;flex-wrap:wrap;gap:7px;width:100%;margin-top:8px;padding:7px 10px;border-radius:10px;background:#f3f7f4;border:1px solid #e1ebe4;text-align:left}
+.ch-outline-txt{flex:1;min-width:120px;font-size:13px;color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.edit-split{flex:1;min-height:0;display:flex;overflow:hidden}
+.edit-split>.paper{min-width:0}
+.ed-outline{width:380px;flex-shrink:0;border-left:1px solid var(--line);background:#f9faf6;display:flex;flex-direction:column;min-height:0}
+.ed-outline-head{padding:12px 16px;border-bottom:1px solid var(--line);font-size:14px;color:var(--ink)}
+.ed-outline-head strong{display:flex;align-items:center;gap:7px}
+.ed-outline-body{flex:1;min-height:0;overflow:auto;padding:14px 16px 24px}
+.outline-prog{background:#f1f6f1;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:12px;color:var(--soft)}
+.prog-bar{height:6px;background:#dce6de;border-radius:99px;margin-top:7px;overflow:hidden}
+.prog-bar i{display:block;height:100%;background:var(--green);border-radius:99px}
+.outline-fields{display:grid;gap:10px;margin-bottom:14px}
+.ofield{display:block;font-size:12px;color:var(--soft)}
+.ofield input,.ofield select{margin-top:5px;display:block;width:100%;border:1px solid #d8dfd8;background:#fff;padding:8px 10px;border-radius:8px;font-size:13px;color:var(--ink)}
+.ofield input:focus,.ofield textarea:focus{border-color:var(--green)}
+.outline-beats-head{margin:10px 0 8px;font-size:14px}
+.beat-list{display:grid;gap:8px;margin-bottom:14px}
+.beat-item{display:flex;align-items:flex-start;gap:9px;padding:10px 11px;border-radius:11px;background:#fff;border:1px solid var(--line)}
+.beat-item.done{background:#f5f8f5;opacity:.78}
+.beat-item.done .beat-main b{text-decoration:line-through;color:var(--soft)}
+.beat-chk{width:22px;height:22px;margin-top:2px;border-radius:6px;border:1.6px solid #9ab4a4;background:#fff;color:#fff;flex-shrink:0;padding:0}
+.beat-chk.checked{background:var(--green);border-color:var(--green)}
+.beat-main{flex:1;min-width:0}
+.beat-main b{display:block;font-size:13.5px;color:var(--ink);line-height:1.45}
+.beat-main p{margin:4px 0 6px;font-size:12.5px;color:var(--soft);line-height:1.55;white-space:pre-wrap}
+.upd-banner{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 14px;margin-bottom:14px;border-radius:13px;background:linear-gradient(120deg,#edf6ee,#f6f9ed);border:1px solid #c5dcc9;font-size:13.5px;color:#1d4e3b}
+.upd-banner .ico{color:var(--green)}
+.upd-card code{font:500 13px Consolas,monospace;background:#f2f5f1;padding:2px 6px;border-radius:6px;color:var(--green)}
+.upd-notes{margin:0 0 14px;padding:12px 14px;border-radius:10px;background:#f7f8f4;border:1px solid var(--line);font:13px/1.65 var(--font);color:var(--soft);white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto}
+.link-btn{display:inline-flex;align-items:center;gap:6px;text-decoration:none}
+@media(max-width:980px){
+  .edit-split.has-outline{flex-direction:column}
+  .ed-outline{width:100%;max-height:46vh;border-left:0;border-top:1px solid var(--line)}
+}
+/* 角色卡图片与头像 */
+.rel-avatar{overflow:hidden}
+.rel-avatar img{width:100%;height:100%;object-fit:cover;display:block}
+.cv-mini-av{width:20px;height:20px;border-radius:50%;object-fit:cover;flex-shrink:0}
+.role-card-row{display:flex;align-items:flex-start;gap:14px}
+.role-thumb{width:64px;height:64px;border-radius:12px;object-fit:cover;flex-shrink:0;border:1px solid var(--line);background:#f3f5f0}
+.role-media-bar{display:flex;align-items:flex-start;gap:14px;margin-top:14px;padding:12px 14px;border-radius:14px;background:#f5f7f2;border:1px solid var(--line)}
+.role-avatar-lg{width:68px;height:68px;border-radius:16px;color:#fff;display:grid;place-items:center;font-size:24px;font-weight:700;overflow:hidden;flex-shrink:0;box-shadow:0 2px 8px rgba(18,45,35,.08)}
+.role-avatar-lg img{width:100%;height:100%;object-fit:cover;display:block}
+.role-media-main{flex:1;min-width:0;display:grid;gap:8px}
+.role-media-main strong{font-size:14px;color:var(--ink)}
+.role-media-main small,.role-media-hint{font-size:12px;color:var(--soft)}
+.role-gallery{display:flex;flex-wrap:wrap;gap:8px}
+.role-gal-item{position:relative;width:54px;height:54px;border-radius:10px;overflow:hidden;border:1.5px solid var(--line);padding:0;background:#fff}
+.role-gal-item.main{border-color:var(--green);box-shadow:0 0 0 2px rgba(33,100,78,.2)}
+.role-gal-item img{width:100%;height:100%;object-fit:cover;display:block}
+.role-gal-item em{position:absolute;left:0;right:0;bottom:0;font-style:normal;font-size:10px;line-height:1.4;background:rgba(23,61,52,.82);color:#fff;text-align:center}
+.role-lightbox{margin:12px 0;background:#f4f6f1;border-radius:14px;padding:10px;display:grid;place-items:center}
+.role-lightbox-img{max-width:100%;max-height:52vh;border-radius:10px;object-fit:contain;display:block}
+@media(max-width:760px){
+  .role-media-bar{padding:10px;gap:10px}
+  .role-avatar-lg{width:54px;height:54px;border-radius:12px;font-size:20px}
+  .role-thumb{width:52px;height:52px}
 }
