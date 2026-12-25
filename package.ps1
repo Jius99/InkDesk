@@ -1,14 +1,14 @@
-$ErrorActionPreference='Stop'
-$dest=Join-Path (Split-Path $PSScriptRoot -Parent) 'outputs\拾墨-1.1'
+﻿$ErrorActionPreference='Stop'
+$dest=Join-Path (Split-Path $PSScriptRoot -Parent) 'outputs\拾墨-1.2'
 $desk=Join-Path $dest 'Windows便携版'
 $nodeFolder=Get-Command node.exe -All | ForEach-Object {Split-Path $_.Source -Parent} | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'LICENSE') } | Select-Object -First 1
 if(!$nodeFolder){throw 'Node.js distribution with LICENSE required'}
 foreach($part in @('web','runtime')){New-Item -ItemType Directory -Force -Path (Join-Path $desk $part) | Out-Null}
-$entryFiles=@('拾墨.exe','server.js','merge.js','certificate.ps1','使用说明.txt','mcp.js','mcp-tools.js','mcp-records.js','mcp-files.js','MCP.md')
+$entryFiles=@('拾墨.exe','server.js','merge.js','certificate.ps1','使用说明.txt','CHANGELOG.md','mcp.js','mcp-tools.js','mcp-records.js','mcp-studio.js','mcp-files.js','MCP.md')
 foreach($name in $entryFiles){
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $desk
 }
-foreach($name in @('index.html','app.js','app.css','icons.js','icon.png','THIRD-PARTY.txt')){
+foreach($name in @('index.html','app.js','studio.js','app.css','icons.js','icon.png','THIRD-PARTY.txt')){
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "web\$name") -Destination (Join-Path $desk 'web')
 }
 foreach($name in @('node.exe','LICENSE')){
@@ -26,7 +26,7 @@ if(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'preview\w390.png')){
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip=Join-Path $dest '拾墨-Windows-x64.zip'
 $files=@(Get-ChildItem -LiteralPath $desk -Recurse -File)
-if($files.Count -ne ($entryFiles.Count+8)){throw 'Please check portable package for unexpected files'}
+if($files.Count -ne ($entryFiles.Count+9)){throw 'Please check portable package for unexpected files'}
 $tmp=Join-Path $dest ([Guid]::NewGuid().ToString('N')+'.zip')
 [IO.Compression.ZipFile]::CreateFromDirectory($desk,$tmp,[IO.Compression.CompressionLevel]::Optimal,$true,[Text.Encoding]::UTF8)
 Move-Item -LiteralPath $tmp -Destination $zip -Force

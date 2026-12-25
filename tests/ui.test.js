@@ -75,7 +75,7 @@ async function fixture(t) {
     });
     context.setDefaultTimeout(6500);
     const assets = new Map([['/', 'index.html'], ['/icon.png', 'icon.png'], ['/app.css', 'app.css'],
-      ['/app.js', 'app.js'], ['/icons.js', 'icons.js']]);
+      ['/app.js', 'app.js'], ['/studio.js', 'studio.js'], ['/icons.js', 'icons.js']]);
     await context.route('**/*', route => {
       const url = new URL(route.request().url());
       if (url.origin === origin && !phone) return route.continue();

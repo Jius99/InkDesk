@@ -5,19 +5,47 @@ const icon=(n,s=19)=>`<svg class="ico" width="${s}" height="${s}" viewBox="0 0 2
 const btn=(a,t,i='',cls='',d='')=>`<button type="button" class="${cls}" data-a="${a}" data-id="${esc(d)}">${i?icon(i):''}${t}</button>`;
 const ib=(a,name,i,d='')=>`<button class="icbtn" data-a="${a}" data-id="${esc(d)}" title="${name}" aria-label="${name}">${icon(i)}</button>`;
 const uuid=()=>Array.from(crypto.getRandomValues(new Uint8Array(12)),i=>i.toString(16).padStart(2,'0')).join('');
-const kinds={idea:['灵感匣','Lightbulb','灵感'],chapter:['章节','BookOpen','章节'],role:['人物','UsersRound','人物'],lore:['设定','Layers','设定'],event:['时间线','Clock3','事件'],trash:['回收站','Trash2'],sync:['同步与备份','RefreshCw'],book:['作品','BookMarked','作品']};
+const kinds={
+  idea:['灵感匣','Lightbulb','灵感'],
+  chapter:['卷章场景','FolderTree','章节'],
+  canvas:['故事画布','LayoutGrid','画布'],
+  role:['人物','UsersRound','人物'],
+  relgraph:['人物关系图','GitFork','关系图'],
+  foreshadow:['伏笔追踪','BookmarkCheck','伏笔'],
+  lore:['世界观','Earth','设定'],
+  event:['时间线','Clock3','事件'],
+  world:['共享世界观','Earth','世界观'],
+  volume:['分卷','FolderOpen','分卷'],
+  scene:['场景','FileText','场景'],
+  relation:['人物关系','Link2','关系'],
+  trash:['回收站','Trash2'],
+  sync:['同步与备份','RefreshCw'],
+  book:['作品','BookMarked','作品']
+};
+const sharedKinds=new Set(['role','lore','event','relation','foreshadow','canvas']);
 const categories=['剧情','对白','人物','设定','伏笔'];
 let items=[], stamp='', state={}, page='idea', selected=ls.book||'', archived=false, filter='', query='', editing=null, prevPage='', timer, toastTime, busy=false, loading=false, editorOld=null;
 let pending=new Map(), posting=false, savingErr=false, lastTry=0;
 const find=id=>items.find(x=>x.id===id);
 const books=()=>items.filter(r=>r.type==='book'&&!r.deleted).sort((a,b)=>a.created-b.created);
 const active=()=>books().find(r=>r.id===selected);
-const byBook=()=>items.filter(r=>!r.deleted&&r.type!=='book'&&(!selected||r.bookId===selected)&&(!r.bookId||!find(r.bookId)?.deleted));
+const byBook=()=>{
+  const b=active(), wid=b?.meta?.worldId||'';
+  const validWorlds=new Set(items.filter(r=>r.type==='world'&&!r.deleted).map(r=>r.id));
+  const validBooks=new Set(books().map(r=>r.id));
+  return items.filter(r=>{
+    if(r.deleted||r.type==='book'||r.type==='world')return false;
+    if(r.bookId&&!validBooks.has(r.bookId)&&!validWorlds.has(r.bookId))return false;
+    if(!selected)return true;
+    if(r.bookId===selected)return true;
+    return wid&&sharedKinds.has(r.type)&&r.bookId===wid;
+  });
+};
 const words=s=>s.replace(/\s/g,'').length;
 const day=(t,full=false)=>{const d=new Date(t),z=n=>String(n).padStart(2,'0');return (full?d.getFullYear()+'-':'')+z(d.getMonth()+1)+(full?'-':'月')+z(d.getDate())+(full?'':'日')};
 const clock=t=>new Date(t).toTimeString().slice(0,5);
 const when=t=>!t?'尚未同步':(day(t,true)===day(Date.now(),true)?'今天':day(t))+' '+clock(t);
-const tagLabel={chapter:'分卷',role:'身份',lore:'分类',event:'故事时间',idea:'标签'};
+const tagLabel={chapter:'分卷',role:'身份/阵营',lore:'分类',event:'故事时间',idea:'标签',world:'题材标签',volume:'分卷状态',scene:'视角/标签',foreshadow:'伏笔分类',relation:'关系分类',canvas:'画布分类'};
 function toast(t){clearTimeout(toastTime);$('#toast').textContent=t;$('#toast').hidden=false;toastTime=setTimeout(()=>$('#toast').hidden=true,3100)}
 function pop(t,body,cls=''){$('#modal').className=cls;$('#modal').innerHTML=`<div class="row between"><h2>${t}</h2>${ib('close','关闭','X')}</div>${body}`;$('#overlay').hidden=false}
 const closePop=()=>{$('#overlay').hidden=true;$('#modal').innerHTML=''};
@@ -104,19 +132,21 @@ const bookTitle=()=>esc(active()?.title||'全部作品');
 function nav(){
   return `<aside class="side"><div class="logo"><img src="icon.png" alt="">拾墨</div>
   <div class="mini">我的书架</div><button data-a="books" class="booksel">${icon('BookMarked')}<span>${bookTitle()}</span>${icon('ChevronDown',16)}</button>
-  <div class="mini">创作空间</div>${['idea','chapter','role','lore','event'].map(navBtn).join('')}
+  <div class="mini">创作空间</div>${['idea','chapter','canvas','role','relgraph','foreshadow','lore','event'].map(navBtn).join('')}
   <div class="bottom">${navBtn('trash')}${navBtn('sync')}</div></aside>
-  <nav class="tabs">${[['idea','灵感','Lightbulb'],['chapter','写作','BookOpen'],['more','资料','Layers'],['sync','同步','RefreshCw']].map(([p,t,i])=>btn(p==='more'?'more':'nav',t,i,(p===page||p==='more'&&['role','lore','event','trash'].includes(page))?'tab current':'tab',p)).join('')}</nav>`;
+  <nav class="tabs">${[['idea','灵感','Lightbulb'],['chapter','写作','BookOpen'],['more','工坊','Layers'],['sync','同步','RefreshCw']].map(([p,t,i])=>btn(p==='more'?'more':'nav',t,i,(p===page||p==='more'&&['canvas','role','relgraph','foreshadow','lore','event','trash'].includes(page))?'tab current':'tab',p)).join('')}</nav>`;
 }
 function dashboard(rows){
-  const chapters=rows.filter(x=>x.type==='chapter'), recent=chapters.sort((a,b)=>b.updated-a.updated)[0];
-  const count=chapters.reduce((v,c)=>v+words(c.body),0);
+  const chapters=rows.filter(x=>x.type==='chapter'), scenes=rows.filter(x=>x.type==='scene'), recent=chapters.sort((a,b)=>b.updated-a.updated)[0];
+  const count=chapters.reduce((v,c)=>v+words(c.body),0)+scenes.reduce((v,s)=>v+words(s.body),0);
+  const openFs=rows.filter(x=>x.type==='foreshadow'&&['planted','hinting'].includes(x.meta?.status||'planted')).length;
   const tags=new Map();
   for(const r of rows)if(r.type==='idea'&&!r.archived&&r.tag)tags.set(r.tag,(tags.get(r.tag)||0)+1);
   return `<aside class="rail"><section class="recap"><div class="summary"><div class="row between"><strong>创作概览</strong>${icon('Feather',20)}</div>
   <div class="numbers">${[[count,'正文字数'],[chapters.length,'章节'],[rows.filter(r=>r.type==='idea'&&!r.archived).length,'灵感']].map(([v,k])=>`<div><b>${v.toLocaleString()}</b><small>${k}</small></div>`).join('')}</div></div>${scene()}</section>
   <div class="railbox"><h3>${recent?'继续写作':'我的书架'}${icon('BookOpen',17)}</h3>
   ${recent?`<button data-a="edit" data-id="${recent.id}" class="resume"><b>${esc(recent.title||'未命名章节')}</b><span>${esc(recent.body.slice(0,65)||'暂无正文')}</span><small>${when(recent.updated)} · ${words(recent.body)} 字</small></button>`:`<p>${books().length?'给你的作品写下第一章。':'创建作品后，人物、设定和章节就能放在一起。'}</p>${btn(books().length?'new':'newbook',books().length?'写第一章':'新建作品','Plus','soft wide','chapter')}`}</div>
+  ${openFs?`<div class="railbox"><h3>伏笔提醒${icon('BookmarkCheck',17)}</h3><p>还有 <strong>${openFs}</strong> 条未回收/推进中的伏笔。</p>${btn('nav','查看伏笔追踪','ArrowRight','soft wide','foreshadow')}</div>`:''}
   ${tags.size?`<div class="railbox"><h3>灵感标签${icon('Tags',17)}</h3><div class="tagcloud">${[...tags].map(([k,v])=>btn('filt',esc(k)+' · '+v,'',filter===k?'chip chosen':'chip',k)).join('')}</div></div>`:''}
   <div class="local">${icon('HardDrive',16)} 本机保存 · ${(state.on&&state.paired)?'已配对手机':'离线可用'}</div></aside>`;
 }
@@ -125,7 +155,8 @@ const authorBox=()=>`<section class="composer">
 <div class="composerbar"><div class="tags">${categories.map(k=>btn('tag',k,'','chip'+(ls.tag===k?' chosen':''),k)).join('')}</div>
 ${btn('capture','记下','Feather','solid')}</div></section>`;
 function viewList(){
-  const rows=byBook();
+  if(page==='chapter'&&window.InkStudio&&InkStudio.getTreeMode()==='tree')return InkStudio.renderStoryTree();
+  const rows=sharedKinds.has(page)&&window.InkStudio?InkStudio.scopedRecords(page):byBook();
   const all=page==='trash'?items.filter(r=>r.deleted):rows.filter(r=>r.type===page&&(page!=='idea'||(r.archived===archived&&(!filter||filter===r.tag))));
   let list=all.filter(r=>!query||[r.title,r.body,r.tag,find(r.bookId)?.title].join(' ').toLowerCase().includes(query.toLowerCase()));
   list.sort((a,b)=>(Number(b.pinned)-Number(a.pinned))||(['chapter','event'].includes(page)?a.order-b.order:b.updated-a.updated));
@@ -133,12 +164,14 @@ function viewList(){
   <span>${query?'换个关键词试试':page==='idea'&&!archived?'一句对白、一个画面，都可以从上面记下来。':page==='chapter'?'先写下一段，标题可以之后再想。':''}</span></div>`;
   return list.map((r,n)=>{
     const idea=r.type==='idea', del=page==='trash', move=['event','chapter'].includes(page);
+    const shared=window.InkStudio&&InkStudio.isSharedRecord(r);
     return `<article class="entry ${page==='event'?'timeline':''}"><div class="meta">${r.pinned?icon('Pin',14):''}
     ${move?`<b class="seq">${String(n+1).padStart(2,'0')}</b>`:''}
     ${r.tag?`<span class="tag">${esc(r.tag)}</span>`:''}
-    ${del?kinds[r.type][2]+' · ':''}${when(r.updated)}${r.bookId&&!selected?`<span class="owner">${esc(find(r.bookId)?.title||'')}</span>`:''}
+    ${shared?`<span class="badge badge-shared">跨书共享 · ${esc(InkStudio.worldName(r.bookId))}</span>`:''}
+    ${del?(kinds[r.type]?.[2]||r.type)+' · ':''}${when(r.updated)}${r.bookId&&!selected&&!shared?`<span class="owner">${esc(find(r.bookId)?.title||'')}</span>`:''}
     <div class="grow"></div>${del?btn('restore','恢复','RotateCcw','link',r.id):`${idea?ib('pin',r.pinned?'取消置顶':'置顶',r.pinned?'PinOff':'Pin',r.id):''}${ib('actions','更多操作','Ellipsis',r.id)}`}</div>
-    <button class="snippet" data-a="${del?'preview':'edit'}" data-id="${r.id}">${r.title?`<b>${esc(r.title)}</b>`:idea?'':'<b>未命名'+kinds[r.type][2]+'</b>'}
+    <button class="snippet" data-a="${del?'preview':'edit'}" data-id="${r.id}">${r.title?`<b>${esc(r.title)}</b>`:idea?'':'<b>未命名'+(kinds[r.type]?.[2]||r.type)+'</b>'}
     <span>${esc(r.body.slice(0,360))}${r.body.length>360?'…':''}</span></button>
     ${page==='chapter'?`<div class="count">${words(r.body)} 字</div>`:''}</article>`;
   }).join('');
@@ -166,18 +199,20 @@ function showMatches(limit=40){
     results.innerHTML='';
     return;
   }
-  const booksById=new Map(items.filter(r=>r.type==='book').map(r=>[r.id,r]));
+  const booksById=new Map(items.filter(r=>r.type==='book'||r.type==='world').map(r=>[r.id,r]));
+  const extraText=r=>r.type==='canvas'&&Array.isArray(r.meta?.nodes)?r.meta.nodes.map(n=>[n.title,n.text,n.label].join(' ')).join(' '):'';
   const hits=items.filter(r=>!r.deleted&&!booksById.get(r.bookId)?.deleted&&
-    [r.title,r.tag,r.body].some(s=>s.toLowerCase().includes(term))).sort((a,b)=>b.updated-a.updated);
+    [r.title,r.tag,r.body,extraText(r)].some(s=>s.toLowerCase().includes(term))).sort((a,b)=>b.updated-a.updated);
   count.textContent=hits.length?'找到 '+hits.length+' 条结果':'没有找到相关内容，换个关键词试试';
   if(limit===40)results.scrollTop=0;
   results.innerHTML=hits.slice(0,limit).map(r=>{
-    const owner=r.type==='book'?'查看章节':booksById.get(r.bookId)?.title||'未归入作品';
+    const owner=r.type==='book'?'查看章节':r.type==='world'?'共享世界观':booksById.get(r.bookId)?.title||'未归入作品';
     const at=r.body.toLowerCase().indexOf(term), from=Math.max(0,at-35);
     const end=from+Math.max(100,term.length+65);
     const context=r.body.slice(from,end);
+    const k=kinds[r.type]||['记录','FileText','记录'];
     return `<button data-a="jump" data-id="${esc(r.id)}" class="hit">
-      <span class="row">${icon(kinds[r.type][1],15)}${kinds[r.type][2]}${r.archived?' · 已归档':''}<span class="hitBook">${esc(owner)}</span>${icon('ChevronRight',15)}</span>
+      <span class="row">${icon(k[1],15)}${k[2]}${r.archived?' · 已归档':''}<span class="hitBook">${esc(owner)}</span>${icon('ChevronRight',15)}</span>
       ${r.title?`<b>${highlight(r.title,term)}</b>`:''}
       ${r.tag?`<small>${highlight(r.tag,term)}</small>`:''}
       ${context?`<span>${from?'…':''}${highlight(context,term)}${end<r.body.length?'…':''}</span>`:''}
@@ -187,8 +222,12 @@ function showMatches(limit=40){
 function jumpToMatch(r){
   if(!r||r.deleted||find(r.bookId)?.deleted){showMatches();return toast('这条记录已移入回收站')}
   if(r.type==='book'){setBook(r.id);return go('chapter')}
+  if(r.type==='canvas'){closePop();return go('canvas')}
+  if(r.type==='relation'){closePop();return go('relgraph')}
   const term=$('#libraryQuery').value.trim().toLowerCase();
-  setBook(r.bookId);page=r.type;archived=r.archived;filter='';query='';
+  if(find(r.bookId)?.type==='book')setBook(r.bookId);
+  page=r.type==='scene'||r.type==='volume'?'chapter':r.type==='world'?'lore':r.type;
+  archived=r.archived;filter='';query='';
   openEditor(r);
   for(const id of ['#body','#title','#detail']){
     const el=$(id), at=el.value.toLowerCase().indexOf(term);
@@ -212,19 +251,33 @@ function jumpToMatch(r){
 function render(){
   if(editing)return;
   const isIdea=page==='idea', rows=byBook();
+  const isWide=page==='canvas'||page==='relgraph';
   const d=new Date(), weekday='日一二三四五六'[d.getDay()];
-  $('#app').innerHTML=`${nav()}<main><div class="workspace ${page==='sync'?'syncview':''}"><div class="desk">
+  const headAct=isIdea?`<div class="date">${icon('CalendarDays',16)} ${day(d)}　星期${weekday}</div>`
+    :page==='sync'||page==='trash'||isWide?''
+    :page==='chapter'?`<div class="row">${btn('st_new_vol','新建分卷','FolderPlus','soft')}${btn('new','新建章节','Plus','solid','chapter')}</div>`
+    :page==='foreshadow'?btn('st_fs_new','新建伏笔','Plus','solid')
+    :page==='role'?`<div class="row">${btn('nav','关系图','GitFork','soft','relgraph')}${btn('new','新建人物','Plus','solid','role')}</div>`
+    :btn('new','新建'+kinds[page][2],'Plus','solid',page);
+  const bodyHtml=page==='sync'?syncView()
+    :page==='canvas'?InkStudio.renderCanvas()
+    :page==='relgraph'?InkStudio.renderRelGraph()
+    :page==='foreshadow'?InkStudio.renderForeshadow()
+    :`${isIdea&&!archived?authorBox():''}
+      ${['lore','role','event'].includes(page)&&window.InkStudio?InkStudio.universeBanner():''}
+      <div class="tools">${isIdea?`<div class="switch">${btn('recent','最近记录','',''+(!archived?'on':''))}${btn('arch','已归档','',archived?'on':'')}</div>`:''}
+      ${page==='chapter'&&window.InkStudio?`<div class="switch">${btn('st_tree_mode','结构树','',InkStudio.getTreeMode()==='tree'?'on':'','tree')}${btn('st_tree_mode','列表','',InkStudio.getTreeMode()==='flat'?'on':'','flat')}</div>`:''}
+      ${filter?btn('filt',esc(filter),'X','chip chosen',filter):''}
+      <label class="search">${icon('Search',16)}<input id="q" placeholder="搜索${kinds[page][2]||'内容'}" value="${esc(query)}"></label>
+      ${page==='trash'?'':'<button data-a="searchAll" class="searchAll" aria-label="全库搜索" title="全库搜索">'+icon('LibraryBig',16)+'全库<span>搜索</span></button>'}
+      ${['chapter','event'].includes(page)&&rows.some(r=>r.type===page)?ib('sort','调整顺序','ListFilter'):''}</div><div id="list">${viewList()}</div>`;
+  $('#app').innerHTML=`${nav()}<main><div class="workspace ${page==='sync'?'syncview':isWide?'wideview':''}"><div class="desk">
   <header><h1>${kinds[page][0]}</h1>
   <button data-a="books" class="mobileBook"><span>${bookTitle()}</span>${icon('ChevronDown',15)}</button>
-  ${isIdea?`<div class="date">${icon('CalendarDays',16)} ${day(d)}　星期${weekday}</div>`:page==='sync'||page==='trash'?'':btn('new','新建'+kinds[page][2],'Plus','solid',page)}
+  ${headAct}
   </header>
-  ${page==='sync'?syncView():`${isIdea&&!archived?authorBox():''}
-  <div class="tools">${isIdea?`<div class="switch">${btn('recent','最近记录','',''+(!archived?'on':''))}${btn('arch','已归档','',archived?'on':'')}</div>`:''}
-  ${filter?btn('filt',esc(filter),'X','chip chosen',filter):''}
-  <label class="search">${icon('Search',16)}<input id="q" placeholder="搜索${kinds[page][2]||'内容'}" value="${esc(query)}"></label>
-  ${page==='trash'?'':'<button data-a="searchAll" class="searchAll" aria-label="全库搜索" title="全库搜索">'+icon('LibraryBig',16)+'全库<span>搜索</span></button>'}
-  ${['chapter','event'].includes(page)&&rows.some(r=>r.type===page)?ib('sort','调整顺序','ListFilter'):''}</div><div id="list">${viewList()}</div>`}
-  </div>${page==='sync'?'':dashboard(rows)}</div></main>`;
+  ${bodyHtml}
+  </div>${page==='sync'||isWide?'':dashboard(rows)}</div></main>`;
   if(page==='sync'){
     drawDevice();
     if(!isPhone&&state.mcp)loadSnapshots();
@@ -248,7 +301,10 @@ function bookForm(id='',later='',initial=''){
   <div class="row end">${id?btn('delete','移入回收站','Trash2','danger',id):''}${btn('savebook',id?'保存':'创建作品','Check','solid',id)}</div>`);
   $('#name').focus();
 }
-const options=(val,free)=>`${free?'<option value="">未归入作品</option>':''}${books().map(x=>`<option value="${x.id}" ${val===x.id?'selected':''}>${esc(x.title)}</option>`).join('')}`;
+const options=(val,free,allowWorld=false)=>{
+  const ws=allowWorld&&window.InkStudio?InkStudio.worlds():[];
+  return `${free?'<option value="">未归入作品</option>':''}${books().map(x=>`<option value="${x.id}" ${val===x.id?'selected':''}>${esc(x.title)}</option>`).join('')}${ws.map(w=>`<option value="${w.id}" ${val===w.id?'selected':''}>共享世界观 · ${esc(w.title)}</option>`).join('')}`;
+};
 function start(type,from,body='',title=''){
   if(type!=='idea'&&!books().length){bookForm('',type);pendingText={body,title,from};return}
   const r=newRow(type,{body:from?.body||body,title:from?.title||title,bookId:from?.bookId||selected||(type==='idea'?'':books()[0]?.id||'')});
@@ -260,12 +316,23 @@ function start(type,from,body='',title=''){
 let pendingText=null, blank=null;
 function openEditor(r){
   closePop();editing=r.id;editorOld=r;blank=find(r.id)?null:r;prevPage=page;
+  const k=kinds[r.type]||['记录','FileText','记录'];
+  const ownerHtml=r.type==='world'?`<select id="owner" aria-label="所属范围"><option value="">跨书共享世界观</option></select>`
+    :`<select id="owner" aria-label="所属作品">${options(r.bookId,r.type==='idea',sharedKinds.has(r.type))}</select>`;
+  const sm=r.type==='scene'?(r.meta||{}):null;
+  const sceneBar=sm?`<div class="scene-meta-bar">
+    <input id="scEdPov" placeholder="POV 视角人物" value="${esc(sm.pov||'')}">
+    <input id="scEdLoc" placeholder="场景地点" value="${esc(sm.location||'')}">
+    <select id="scEdSt" aria-label="场景状态">${Object.entries(InkStudio.SCENE_STATUS).map(([sk,sv])=>`<option value="${sk}" ${(sm.status||'draft')===sk?'selected':''}>${sv}</option>`).join('')}</select>
+    <input id="scEdConf" placeholder="目标与核心冲突" value="${esc(sm.conflict||'')}">
+  </div>`:'';
   $('#app').innerHTML=`<div class="edit"><div class="editbar">
-  ${btn('back','返回','ChevronLeft','plain')}<span id="hint">${blank?'新建'+kinds[r.type][2]:'已保存到本机'}</span><div class="grow"></div>
+  ${btn('back','返回','ChevronLeft','plain')}<span id="hint">${blank?'新建'+k[2]:'已保存到本机'}</span><div class="grow"></div>
   ${ib('textsize','调整字号','BookType')}${ib('exportOne','导出为文本','Download')}${btn('done','完成','Check','solid')}</div>
-  <div class="paper"><div class="row topfields"><span class="kind">${icon(kinds[r.type][1],16)}${kinds[r.type][2]}</span>
-  <select id="owner" aria-label="所属作品">${options(r.bookId,r.type==='idea')}</select>
-  <input id="detail" placeholder="${tagLabel[r.type]}（可选）" value="${esc(r.tag)}"></div>
+  <div class="paper"><div class="row topfields"><span class="kind">${icon(k[1],16)}${k[2]}</span>
+  ${ownerHtml}
+  <input id="detail" placeholder="${tagLabel[r.type]||'标签'}（可选）" value="${esc(r.tag)}"></div>
+  ${sceneBar}
   <input id="title" placeholder="${r.type==='idea'?'标题（可选）':r.type==='role'?'人物姓名':r.type==='chapter'?'章节标题':'输入标题'}" value="${esc(r.title)}">
   <textarea id="body" aria-label="正文" spellcheck="false" placeholder="${r.type==='role'?'外貌、性格、经历、动机……':r.type==='event'?'记下事件经过和涉及的人物……':'从这里开始写……'}" style="font-size:${Number(ls.size)||18}px">${esc(r.body)}</textarea>
   <footer><span id="words">${words(r.body)} 字</span><span>${isPhone?'本机离线可写':'Ctrl + S 保存'}</span></footer></div></div>`;
@@ -275,12 +342,17 @@ function openEditor(r){
 function saveEdit(force=false){
   clearTimeout(timer);timer=null;
   if(!editing)return;
-  const before=editorOld, fields={title:$('#title').value,body:$('#body').value,tag:$('#detail').value.trim(),bookId:$('#owner').value};
-  if(blank&&!force&&!fields.body&&!fields.title){saveHint();return}
-  if(!(blank&&force)&&Object.keys(fields).every(k=>fields[k]===before[k])){saveHint();return}
+  const before=editorOld, fields={title:$('#title').value,body:$('#body').value,tag:$('#detail').value.trim(),bookId:before.type==='world'?'':$('#owner').value};
+  let metaChanged=false, nextMeta=before.meta;
+  if(before.type==='scene'&&$('#scEdSt')){
+    const m={...(before.meta||{}),pov:$('#scEdPov').value.trim(),location:$('#scEdLoc').value.trim(),status:$('#scEdSt').value,conflict:$('#scEdConf').value.trim()};
+    if(JSON.stringify(m)!==JSON.stringify(before.meta||{})){metaChanged=true;nextMeta=m}
+  }
+  if(blank&&!force&&!fields.body&&!fields.title&&!metaChanged){saveHint();return}
+  if(!(blank&&force)&&!metaChanged&&Object.keys(fields).every(k=>fields[k]===before[k])){saveHint();return}
   // A refreshed copy from the other device must not replace a draft still open in the editor.
   const current=find(editing), use=current&&current.rev===before.rev?current:before;
-  const fresh=revise(use,fields);
+  const fresh=revise(use,{...fields,...(metaChanged?{meta:nextMeta}:{})});
   blank=null;update([fresh]);editorOld=fresh;
 }
 function finish(done=false){
@@ -289,9 +361,15 @@ function finish(done=false){
 }
 function actions(r){
   const b=(a,t,i,d=r.id)=>btn(a,t,i,'choice',d);
-  pop('整理'+kinds[r.type][2],`<div class="choices">${b('edit','编辑','Pencil')}
+  const w=window.InkStudio&&InkStudio.activeWorld(), curBook=active();
+  const isShared=window.InkStudio&&InkStudio.isSharedRecord(r);
+  const shareBtn=sharedKinds.has(r.type)&&w&&curBook?(isShared?btn('st_share_rec','迁回当前作品','CornerUpLeft','choice',r.id+'|'+curBook.id):btn('st_share_rec','共享到「'+esc(w.title)+'」','Share2','choice',r.id+'|'+w.id)):'';
+  pop('整理'+(kinds[r.type]?.[2]||'记录'),`<div class="choices">${b(r.type==='foreshadow'?'st_fs_edit':'edit','编辑','Pencil')}
+  ${r.type==='role'?btn('nav','在人物关系图中查看','GitFork','choice','relgraph'):''}
+  ${r.type==='chapter'?btn('st_new_scene','在此章下新建场景','Plus','choice',r.id):''}
+  ${shareBtn}
   ${r.type==='idea'?b('archive',r.archived?'取消归档':'归档灵感',r.archived?'ArchiveRestore':'Archive')+
-    ['chapter','role','lore','event'].map(k=>b('convert','复制为'+kinds[k][2],kinds[k][1],r.id+'|'+k)).join(''):''}
+    ['chapter','role','lore','event','foreshadow'].map(k=>b('convert','复制为'+kinds[k][2],kinds[k][1],r.id+'|'+k)).join(''):''}
   ${b('down','导出为文本','Download')}${b('delete','移入回收站','Trash2')}</div>`);
 }
 function sortMenu(){
@@ -476,16 +554,27 @@ window.importInk=(s,name='')=>{
   try{
     s=s.replace(/^\uFEFF/,'');
     if(!s.trim())throw Error('文件为空');
+    if(/\.canvas$/i.test(name)&&window.InkStudio){InkStudio.importCanvasFile(s,name);return}
     if(/\.json$/i.test(name)||(!name&&s.trim().startsWith('{'))){
       const db=JSON.parse(s);
+      if(db&&!db.version&&(Array.isArray(db.nodes)||Array.isArray(db.edges))&&window.InkStudio){InkStudio.importCanvasFile(s,name);return}
       if(db.version!==1||!Array.isArray(db.records)||db.records.length>100000)throw Error('无法识别的拾墨备份');
       const ids=new Map(db.records.map(r=>[r.id,uuid()]));
       if(ids.size!==db.records.length)throw Error('备份内含重复编号');
       imports=db.records.map(r=>{
         if(!Object.hasOwn(kinds,r.type)||!kinds[r.type][2]||!['title','tag','body','id','bookId'].every(k=>typeof r[k]==='string')||
         !['order','updated','created'].every(k=>Number.isFinite(r[k]))||!['deleted','archived','pinned'].every(k=>typeof r[k]==='boolean'))throw Error('记录格式不正确');
-        const {title,body,tag,created,updated,deleted,pinned,archived,order}=r;
-        return newRow(r.type,{title,body,tag,created,updated,deleted,pinned,archived,order,id:ids.get(r.id),bookId:ids.get(r.bookId)||''});
+        const {title,body,tag,created,updated,deleted,pinned,archived,order,meta}=r;
+        let nextMeta=meta;
+        if(meta&&typeof meta==='object'){
+          nextMeta=JSON.parse(JSON.stringify(meta));
+          const mapId=v=>ids.get(v)||v;
+          for(const k of ['worldId','volumeId','chapterId','fromRoleId','toRoleId','plantedChapterId','targetChapterId','resolvedChapterId'])if(nextMeta[k])nextMeta[k]=mapId(nextMeta[k]);
+          if(Array.isArray(nextMeta.roleIds))nextMeta.roleIds=nextMeta.roleIds.map(mapId);
+          if(Array.isArray(nextMeta.clues))nextMeta.clues.forEach(c=>{if(c?.chapterId)c.chapterId=mapId(c.chapterId)});
+          if(Array.isArray(nextMeta.nodes))nextMeta.nodes.forEach(n=>{if(n?.refId)n.refId=mapId(n.refId)});
+        }
+        return newRow(r.type,{title,body,tag,created,updated,deleted,pinned,archived,order,id:ids.get(r.id),bookId:ids.get(r.bookId)||'',...(nextMeta!==undefined?{meta:nextMeta}:{})});
       });
       pop('导入备份',`<p>将新增 ${imports.length} 条记录，已有书稿不会被替换。重复导入会创建多份副本。</p>${btn('importOK','确认导入','Upload','solid wide')}`);
     }else{
@@ -496,6 +585,7 @@ window.importInk=(s,name='')=>{
 
 
 async function act(a,d){
+  if(window.InkStudio&&InkStudio.handleAction(a,d))return;
   const r=find(d);
   switch(a){
     case 'searchAll':return searchLibrary();
@@ -506,7 +596,7 @@ async function act(a,d){
     case 'refreshSnapshots':case 'snapshotPage':return loadSnapshots(Number(d));
     case 'saveSnapshot':return saveSnapshot(d);
     case 'nav':return go(d);
-    case 'more':return pop('创作资料',`<div class="choices">${['role','lore','event','trash'].map(p=>btn('nav',kinds[p][0],kinds[p][1],'choice',p)).join('')}${btn('books','管理作品','LibraryBig','choice')}</div>`);
+    case 'more':return pop('创作工坊与资料',`<div class="choices">${['canvas','role','relgraph','foreshadow','lore','event','trash'].map(p=>btn('nav',kinds[p][0],kinds[p][1],'choice',p)).join('')}${btn('st_univs','跨书共享世界观','Earth','choice')}${btn('books','管理作品','LibraryBig','choice')}</div>`);
     case 'close':return closePop();
     case 'books':return bookMenu();
     case 'newbook':pendingText=null;return bookForm();
@@ -539,7 +629,7 @@ async function act(a,d){
     case 'textsize':ls.size=({16:18,18:21,21:24,24:16})[ls.size||18]||18;$('#body').style.fontSize=ls.size+'px';return;
     case 'pin':update([revise(r,{pinned:!r.pinned})]);return render();
     case 'archive':update([revise(r,{archived:!r.archived})]);closePop();return render();
-    case 'convert':{const [id,t]=d.split('|');const src=find(id);setBook(src.bookId);go(t);return start(t,src)}
+    case 'convert':{const [id,t]=d.split('|');const src=find(id);setBook(src.bookId);if(t==='foreshadow'){const bId=src.bookId||books()[0]?.id||'';if(!bId)return toast('请先创建一部作品');update([newRow('foreshadow',{bookId:bId,title:src.title||src.body.trim().slice(0,36),body:src.body,tag:src.tag||'主线',meta:{status:'planted',importance:'normal',clues:[]}})]);go('foreshadow');return toast('已复制为伏笔')}go(t);return start(t,src)}
     case 'delete':return pop('移入回收站',`<p>${r.type==='book'?'这部作品及所属内容会暂时隐藏，恢复作品后可再次查看。':'之后可以在回收站恢复。'}</p>${btn('trash','确认移入','Trash2','solid wide',d)}`);
     case 'trash':case 'restore':update([revise(r,{deleted:a==='trash'})]);if(r.type==='book'&&selected===r.id)setBook('');closePop();render();return toast(a==='trash'?'已移入回收站':'已恢复');
     case 'preview':return pop(esc(r.title||'预览'),`<p class="pre">${esc(r.body)}</p>${btn('restore','恢复','RotateCcw','soft',d)}`);
@@ -561,8 +651,16 @@ async function act(a,d){
     case 'compileOK':{
       const book=find($('#pick').value), rows=items.filter(x=>!x.deleted&&x.type==='chapter'&&x.bookId===book.id).sort((a,b)=>a.order-b.order);
       if(!rows.length)return toast('还没有可导出的章节');
+      const scAll=items.filter(x=>!x.deleted&&x.type==='scene'&&x.bookId===book.id).sort((a,b)=>a.order-b.order);
+      const byCh=new Map();for(const s of scAll){const k=s.meta?.chapterId||'';if(!byCh.has(k))byCh.set(k,[]);byCh.get(k).push(s)}
       let s=book.title,lastTag='';
-      for(const x of rows){if(x.tag&&x.tag!==lastTag)s+='\n\n'+x.tag;lastTag=x.tag;s+='\n\n'+x.title+'\n\n'+x.body}
+      for(const x of rows){
+        if(x.tag&&x.tag!==lastTag)s+='\n\n'+x.tag;lastTag=x.tag;
+        s+='\n\n'+x.title;
+        const chSc=byCh.get(x.id)||[];
+        if(x.body||!chSc.length)s+='\n\n'+x.body;
+        for(const sc of chSc)if(sc.body)s+='\n\n'+sc.body;
+      }
       closePop();return output(book.title+'.txt',s);
     }
     case 'import':if(isPhone)InkDeskBridge.importFile();else $('#importer').click();return;
@@ -576,11 +674,11 @@ document.addEventListener('click',e=>{
 });
 document.addEventListener('input',e=>{
   const id=e.target.id;
-  if(id==='q'){query=e.target.value;$('#list').innerHTML=viewList()}
+  if(id==='q'){query=e.target.value;if(page==='foreshadow'&&window.InkStudio){const el=$('#list');if(el)el.outerHTML=InkStudio.renderForeshadowList()}else if($('#list'))$('#list').innerHTML=viewList()}
   if(id==='libraryQuery')showMatches();
   if(id==='quick'){try{ls.draft=e.target.value}catch{toast('草稿过长，请点记下')}}
-  if(['owner','body','detail','title'].includes(id)){
-    $('#words').textContent=words($('#body').value)+' 字';$('#hint').textContent='正在编辑…';clearTimeout(timer);timer=setTimeout(()=>saveEdit(),420);
+  if(['owner','body','detail','title','scEdPov','scEdLoc','scEdSt','scEdConf'].includes(id)){
+    if($('#words'))$('#words').textContent=words($('#body').value)+' 字';if($('#hint'))$('#hint').textContent='正在编辑…';clearTimeout(timer);timer=setTimeout(()=>saveEdit(),420);
   }
 });
 $('#importer').onchange=async e=>{
@@ -616,6 +714,11 @@ document.addEventListener('keydown',e=>{
 });
 (async()=>{
   try{
+    if(window.InkStudio)InkStudio.init({
+      getItems:()=>items,getSelected:()=>selected,getPage:()=>page,getQuery:()=>query,
+      find,books,active,words,when,esc,icon,btn,ib,uuid,newRow,revise,update,
+      pop,closePop,toast,openEditor,render,go,output,start,kinds,setBook
+    });
     if(ls.recover)pending=new Map(JSON.parse(ls.recover).map(x=>[x.id,x]));
     if(isPhone)state=JSON.parse(InkDeskBridge.state());
     refreshRows(isPhone?JSON.parse(InkDeskBridge.load()):await api('load'));

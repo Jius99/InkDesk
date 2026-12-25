@@ -30,14 +30,21 @@ function backup(){
 }
 function bad(message,status=400){const e=Error(message);e.status=status;throw e}
 const key=x=>typeof x==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(x);
+const recordTypes=['book','chapter','idea','role','lore','event','world','volume','scene','foreshadow','relation','canvas'];
+function validMeta(m){
+  if(m===undefined)return true;
+  if(!m||typeof m!=='object'||Array.isArray(m))return false;
+  try{return JSON.stringify(m).length<=2000000}catch{return false}
+}
 function storeChanges(changes){
   if(!Array.isArray(changes)||changes.length>100000)bad('记录数量异常');
   for(const r of changes){
     if(!r||!key(r.id)||!key(r.rev)||!(r.base===''||key(r.base))||!(r.bookId===''||key(r.bookId))||
-    !['book','chapter','idea','role','lore','event'].includes(r.type)||
+    !recordTypes.includes(r.type)||
     !['title','body','tag'].every(k=>typeof r[k]==='string')||
     !['created','updated','order'].every(k=>Number.isFinite(r[k]))||
-    !['deleted','pinned','archived'].every(k=>typeof r[k]==='boolean'))bad('记录格式不正确');
+    !['deleted','pinned','archived'].every(k=>typeof r[k]==='boolean')||
+    !validMeta(r.meta))bad('记录格式不正确');
   }
   if(!changes.length)return [];
   const {records,conflicts}=merge(db.records,changes);
@@ -140,10 +147,16 @@ function toolContext(){
   return {home,records:db.records,state,identify,lan:controlLan,id,
     create(type,fields){
       const now=Date.now();
-      return {title:'',body:'',tag:'',bookId:'',order:now,created:now,updated:now,
+      const row={title:'',body:'',tag:'',bookId:'',order:now,created:now,updated:now,
         pinned:false,archived:false,deleted:false,...fields,type,id:id(),rev:id(),base:''};
+      if(row.meta===undefined||row.meta===null)delete row.meta;
+      return row;
     },
-    edit(row,patch){return {...row,...patch,base:row.rev,rev:id(),updated:Date.now()}},
+    edit(row,patch){
+      const next={...row,...patch,base:row.rev,rev:id(),updated:Date.now()};
+      if(Object.hasOwn(patch,'meta')&&(patch.meta===null||patch.meta===undefined))delete next.meta;
+      return next;
+    },
     // All content handlers are synchronous. No second process writes library.json.
     commit(changes){
       const revisions=new Map(db.records.map(r=>[r.id,r.rev]));
@@ -155,7 +168,7 @@ function toolContext(){
     }
   };
 }
-const files={'/':'index.html','/app.js':'app.js','/app.css':'app.css','/icons.js':'icons.js','/icon.png':'icon.png'};
+const files={'/':'index.html','/app.js':'app.js','/studio.js':'studio.js','/app.css':'app.css','/icons.js':'icons.js','/icon.png':'icon.png'};
 const types={html:'text/html; charset=utf-8',css:'text/css',js:'text/javascript; charset=utf-8',png:'image/png'};
 const server=http.createServer(handler(async(req,res)=>{
   if(req.headers.host!==root||(req.headers.origin&&req.headers.origin!=='http://'+root))bad('禁止外部访问',403);

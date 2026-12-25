@@ -1,4 +1,4 @@
-# 拾墨 1.1 的 MCP 接口
+# 拾墨 1.2 的 MCP 接口
 
 ## 接入
 
@@ -19,7 +19,7 @@
 }
 ```
 
-默认连接有 55 个工具。将 `"--read-only"` 作为 args 的第二项，则仅列出并允许 22 个查询工具，包括读取现有快照和拼书。只读开关只约束这条 MCP 连接。
+默认连接有 88 个工具。将 `"--read-only"` 作为 args 的第二项，则仅列出并允许 34 个查询工具，包括读取故事树、画布、人物关系图、伏笔、共享世界观、快照和拼书。只读开关只约束这条 MCP 连接。
 
 拾墨不调用生成模型。外部 Agent 可以读取书稿及回收站，内容会进入该客户端的上下文。只应向可信客户端提供配置。全功能连接可改稿、导出、调整同步和配对。手机配对须人工核实两端的配对码，切勿同意陌生设备。
 
@@ -38,10 +38,13 @@
 | 用途 | 工具 |
 | --- | --- |
 | 作品与目录 | `books_list`、`book_open`、`book_create`、`book_update`、`book_outline` |
+| 卷章场景树 | `story_tree`、`volumes_list`、`volume_create`、`volume_update`、`scenes_list`、`scene_read`、`scene_create`、`scene_update`、`scenes_reorder` |
 | 章节与正文 | `node_create`、`node_update`、`node_content_read`、`content_write`、`content_replace` |
+| 无限故事画布 | `canvases_list`、`canvas_read`、`canvas_create`、`canvas_update`、`canvas_node_upsert`、`canvas_node_delete`、`canvas_edge_upsert`、`canvas_edge_delete` |
+| 人物与关系图 | `roles_list`、`role_read`、`role_create`、`role_update`、`character_graph_get`、`relations_list`、`relation_create`、`relation_update`、`role_layout_update` |
+| 伏笔追踪 | `foreshadows_list`、`foreshadow_read`、`foreshadow_create`、`foreshadow_update`、`foreshadow_add_clue` |
+| 跨书共享世界观与设定 | `universes_list`、`universe_read`、`universe_create`、`universe_update`、`book_bind_universe`、`record_share_to_universe`、`world_list`、`world_read`、`world_create`、`world_update` |
 | 灵感、置顶、归档和转写 | `ideas_list`、`idea_read`、`idea_create`、`idea_update`、`idea_convert` |
-| 人物 | `roles_list`、`role_read`、`role_create`、`role_update` |
-| 设定 | `world_list`、`world_read`、`world_create`、`world_update` |
 | 时间线 | `timeline_list`、`timeline_read`、`timeline_create`、`timeline_update` |
 | 通用读写、移动、排序、回收站 | `record_read`、`record_copy`、`record_move`、`records_reorder`、`record_remove`、`trash_list`、`record_restore` |
 | 查询、统计与拼书 | `search`、`stats_get`、`compile_book` |

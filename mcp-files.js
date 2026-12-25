@@ -5,7 +5,8 @@ const path = require('node:path');
 const { randomBytes } = require('node:crypto');
 
 const MB = 1024 * 1024, maxLibrary = 48 * MB, maxSnapshot = maxLibrary + 16384;
-const types = new Set(['book', 'chapter', 'idea', 'role', 'lore', 'event']);
+const types = new Set(['book', 'chapter', 'idea', 'role', 'lore', 'event', 'world', 'volume', 'scene', 'foreshadow', 'relation', 'canvas']);
+const sharedTypes = new Set(['role', 'lore', 'event', 'relation', 'foreshadow', 'canvas']);
 const validId = s => typeof s === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(s);
 const autoFile = /^backup-\d{4}-\d\d-\d\d-\d\d\.json$/;
 const snapId = /^snap-\d{13}-[0-9a-f]{20}$/;
@@ -130,29 +131,52 @@ function validate(db) {
     if (!r || !validId(r.id) || !types.has(r.type) || !(r.bookId === '' || validId(r.bookId)) ||
         !['title','body','tag'].every(k => typeof r[k] === 'string') ||
         !['created','updated','order'].every(k => Number.isFinite(r[k])) ||
-        !['deleted','pinned','archived'].every(k => typeof r[k] === 'boolean')) error('记录格式不正确');
+        !['deleted','pinned','archived'].every(k => typeof r[k] === 'boolean') ||
+        !(r.meta === undefined || (r.meta && typeof r.meta === 'object' && !Array.isArray(r.meta)))) error('记录格式不正确');
     if (ids.has(r.id)) error('备份含有重复的记录编号');
     ids.set(r.id, r.type);
   }
   for (const r of db.records) {
-    if (r.bookId && (r.type === 'book' || ids.get(r.bookId) !== 'book')) error('记录的所属作品缺失或不正确');
+    if (r.bookId) {
+      const ownerType = ids.get(r.bookId);
+      const ok = r.type !== 'book' && r.type !== 'world' &&
+        (ownerType === 'book' || (ownerType === 'world' && sharedTypes.has(r.type)));
+      if (!ok) error('记录的所属作品缺失或不正确');
+    }
   }
   return db.records;
 }
 
+function remapMeta(meta, remap) {
+  if (meta === undefined) return undefined;
+  const m = JSON.parse(JSON.stringify(meta));
+  const mapId = v => (typeof v === 'string' && remap.has(v)) ? remap.get(v) : v;
+  for (const k of ['worldId', 'volumeId', 'chapterId', 'fromRoleId', 'toRoleId', 'plantedChapterId', 'targetChapterId', 'resolvedChapterId']) {
+    if (m[k]) m[k] = mapId(m[k]);
+  }
+  if (Array.isArray(m.roleIds)) m.roleIds = m.roleIds.map(mapId);
+  if (Array.isArray(m.clues)) m.clues.forEach(c => { if (c && c.chapterId) c.chapterId = mapId(c.chapterId); });
+  if (Array.isArray(m.nodes)) m.nodes.forEach(n => { if (n && n.refId) n.refId = mapId(n.refId); });
+  return m;
+}
 function copyInto(ctx, records, suffix) {
   // 先在内存中构建全部副本，再一次提交。只复制业务字段，不沿用历史同步版本。
   const allocated = new Set([...ctx.records, ...records].map(r => r.id)), remap = new Map();
   const copies = records.map(r => {
-    const {body,tag,created,updated,order,deleted,pinned,archived} = r;
-    const title = r.type === 'book' ? r.title + suffix : r.title;
-    const row = ctx.create(r.type, {title,body,tag,created,updated,order,deleted,pinned,archived});
+    const {body,tag,created,updated,order,deleted,pinned,archived,meta} = r;
+    const title = (r.type === 'book' || r.type === 'world') ? r.title + suffix : r.title;
+    const row = ctx.create(r.type, {title,body,tag,created,updated,order,deleted,pinned,archived,
+      ...(meta !== undefined ? {meta} : {})});
     if (allocated.has(row.id)) error('副本编号冲突，请重试');
     allocated.add(row.id);
     remap.set(r.id, row.id);
     return row;
   });
-  const changes = copies.map((r,i) => ({...r, bookId:remap.get(records[i].bookId) || ''}));
+  const changes = copies.map((r,i) => {
+    const next = {...r, bookId:remap.get(records[i].bookId) || ''};
+    if (records[i].meta !== undefined) next.meta = remapMeta(records[i].meta, remap);
+    return next;
+  });
   if (changes.length) ctx.commit(changes);
   const books = changes.filter(r => r.type === 'book');
   return {count:changes.length, bookCount:books.length,
@@ -189,7 +213,7 @@ function page(args, data, key) {
 }
 function active(ctx, id, type) {
   const row = ctx.records.find(r => r.id === id && !r.deleted && (!type || r.type === type));
-  if (!row || (row.bookId && !ctx.records.some(r => r.type === 'book' && r.id === row.bookId && !r.deleted)))
+  if (!row || (row.bookId && !ctx.records.some(r => (r.type === 'book' || r.type === 'world') && r.id === row.bookId && !r.deleted)))
     error(type === 'book' ? '作品不存在或已在回收站' : '记录不存在或已在回收站');
   return row;
 }
@@ -204,13 +228,27 @@ function exportText(args, ctx, md) {
     const chapters = ctx.records.filter(r => r.type === 'chapter' && !r.deleted && r.bookId === row.id)
       .sort((a,b) => a.order - b.order);
     if (!chapters.length) error('作品中没有可导出的章节');
+    const scenes = ctx.records.filter(r => r.type === 'scene' && !r.deleted && r.bookId === row.id)
+      .sort((a,b) => a.order - b.order);
+    const byChapter = new Map();
+    for (const s of scenes) {
+      const cid = s.meta?.chapterId || '';
+      if (!byChapter.has(cid)) byChapter.set(cid, []);
+      byChapter.get(cid).push(s);
+    }
     count = chapters.length;
     parts.push(heading(title, 1));
     let volume = '';
     for (const chapter of chapters) {
       if (chapter.tag && volume !== chapter.tag) parts.push(heading(chapter.tag, 2));
       volume = chapter.tag;
-      parts.push(heading(chapter.title || '未命名章节', volume ? 3 : 2), chapter.body);
+      parts.push(heading(chapter.title || '未命名章节', volume ? 3 : 2));
+      const children = byChapter.get(chapter.id) || [];
+      if (chapter.body || !children.length) parts.push(chapter.body);
+      for (const s of children) {
+        if (md && s.title) parts.push(heading(s.title, volume ? 4 : 3));
+        if (s.body) parts.push(s.body);
+      }
     }
   } else {
     if (row.title) parts.push(heading(row.title, 1));

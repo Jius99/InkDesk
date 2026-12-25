@@ -6,6 +6,14 @@ const { createHash } = require('node:crypto');
 const fields = ['type', 'bookId', 'title', 'body', 'tag', 'deleted', 'pinned', 'archived', 'order'];
 const suffix = '（冲突副本）';
 
+function stable(value) {
+  if (value === undefined) return '';
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return '[' + value.map(stable).join(',') + ']';
+  return '{' + Object.keys(value).sort().filter(k => value[k] !== undefined)
+    .map(k => JSON.stringify(k) + ':' + stable(value[k])).join(',') + '}';
+}
+
 function conflictCopy(change) {
   // 同一个离线版本在响应丢失后可能重发。即使副本已被编辑或移入回收站，
   // 它的 ID 也能标识这次冲突，避免重试覆盖副本或再次生成。
@@ -31,7 +39,7 @@ function merge(records, changes) {
 
     // 两边都删除时尊重删除意图，即使回收站里的文本略有不同。
     if (current.deleted && change.deleted) continue;
-    if (fields.every(key => current[key] === change[key])) continue;
+    if (fields.every(key => current[key] === change[key]) && stable(current.meta) === stable(change.meta)) continue;
 
     const copy = conflictCopy(change);
     if (!byId.has(copy.id)) {

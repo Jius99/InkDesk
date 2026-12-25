@@ -42,7 +42,7 @@ public final class MainActivity extends Activity {
                 String url=r.getUrl().toString();
                 if(url.startsWith(BASE)){
                     String name=url.substring(BASE.length());
-                    if(name.matches("index\\.html|app\\.css|app\\.js|icons\\.js|icon\\.png")){
+                    if(name.matches("index\\.html|app\\.css|app\\.js|studio\\.js|icons\\.js|icon\\.png")){
                         String mime=name.endsWith("html")?"text/html":name.endsWith("css")?"text/css":name.endsWith("png")?"image/png":"application/javascript";
                         try{return new WebResourceResponse(mime,"UTF-8",getAssets().open(name));}catch(IOException ignored){}
                     }

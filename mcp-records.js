@@ -8,8 +8,9 @@ const kinds = {
   event: ['时间线事件', 'id', 'timeline', 'timeline_list', '故事时间'],
   idea: ['灵感', 'ideaId', 'idea', 'ideas_list', '灵感标签'],
 };
-const types = ['book', ...Object.keys(kinds)];
-const targets = ['chapter', 'role', 'lore', 'event'];
+const types = ['book', ...Object.keys(kinds), 'world', 'volume', 'scene', 'foreshadow', 'relation', 'canvas'];
+const sharedTypes = new Set(['role', 'lore', 'event', 'relation', 'foreshadow', 'canvas']);
+const targets = ['chapter', 'role', 'lore', 'event', 'foreshadow'];
 const string = (description, maxLength = 100) => ({ type: 'string', description, maxLength });
 const bool = description => ({ type: 'boolean', description });
 const choice = (description, values) => ({ type: 'string', description, enum: values });
@@ -24,7 +25,7 @@ const tag = string('标签', 256);
 const offset = { type: 'integer', minimum: 0, description: '从 0 开始。取下一页时传回上次的 nextOffset' };
 const page = { offset, limit: { type: 'integer', minimum: 1, maximum: 100, description: '每页记录数，默认 30' } };
 const textPage = { offset, limit: { type: 'integer', minimum: 2, maximum: 50000, description: '每页 UTF-16 单元数，默认 12000。分页不会拆开代理对' } };
-const scopeId = r => r.type === 'book' ? r.id : r.bookId;
+const scopeId = r => (r.type === 'book' || r.type === 'world') ? r.id : r.bookId;
 const count = text => text.replace(/\s/g, '').length; // 与写作台的字数显示一致。
 const byOrder = (a, b) => a.order - b.order;
 const recent = (a, b) => b.updated - a.updated;
@@ -58,22 +59,35 @@ function summary(r) {
   const title = clip(r.title, 512), tag = clip(r.tag, 256);
   const result = { id, type, rev, bookId: scopeId(r), title, tag, order, pinned, archived, deleted,
     created, updated, words: count(r.body), length: r.body.length, preview: clip(r.body, 100) };
-  if (type === 'book' || type === 'role') result.name = title;
-  if (type !== 'book') result[kinds[type][1]] = id;
+  if (type === 'book' || type === 'role' || type === 'world') result.name = title;
+  if (kinds[type]) result[kinds[type][1]] = id;
+  if (type === 'book' && r.meta?.worldId) result.worldId = r.meta.worldId;
+  if (r.meta && ['scene', 'foreshadow', 'relation', 'volume', 'world'].includes(type)) result.meta = r.meta;
+  if (type === 'canvas') result.canvas = { nodes: Array.isArray(r.meta?.nodes) ? r.meta.nodes.length : 0, edges: Array.isArray(r.meta?.edges) ? r.meta.edges.length : 0 };
   if (title !== r.title || tag !== r.tag) result.metadataTruncated = true;
   return result;
 }
 function stats(rows) {
-  const result = { books: 0, chapters: 0, words: 0, roles: 0, worldEntries: 0, events: 0,
+  const result = { books: 0, chapters: 0, volumes: 0, scenes: 0, words: 0, roles: 0, worldEntries: 0,
+    events: 0, worlds: 0, foreshadows: 0, openForeshadows: 0, relations: 0, canvases: 0,
     ideas: 0, archivedIdeas: 0, lastUpdated: 0 };
   for (const r of rows) {
     result.lastUpdated = Math.max(result.lastUpdated, r.updated);
     switch (r.type) {
       case 'book': result.books++; break;
       case 'chapter': result.chapters++; result.words += count(r.body); break;
+      case 'volume': result.volumes++; break;
+      case 'scene': result.scenes++; result.words += count(r.body); break;
       case 'role': result.roles++; break;
       case 'lore': result.worldEntries++; break;
       case 'event': result.events++; break;
+      case 'world': result.worlds++; break;
+      case 'foreshadow':
+        result.foreshadows++;
+        if ((r.meta?.status || 'planted') === 'planted' || r.meta?.status === 'hinting') result.openForeshadows++;
+        break;
+      case 'relation': result.relations++; break;
+      case 'canvas': result.canvases++; break;
       case 'idea': if (r.archived) result.archivedIdeas++; else result.ideas++; break;
     }
   }
@@ -85,8 +99,19 @@ function book(ctx, bookId, allowDeleted = false) {
   if (owner.deleted && !allowDeleted) throw Error('作品在回收站，请先恢复作品');
   return owner;
 }
+function container(ctx, id, allowDeleted = false) {
+  const owner = ctx.records.find(r => r.id === id && (r.type === 'book' || r.type === 'world'));
+  if (!owner) throw Error('作品或世界观不存在');
+  if (owner.deleted && !allowDeleted) throw Error((owner.type === 'world' ? '世界观' : '作品') + '在回收站，请先恢复');
+  return owner;
+}
 function checkOwner(ctx, type, bookId) {
-  if (type === 'idea' && bookId === '') return;
+  if (type === 'book' || type === 'world') {
+    if (bookId !== '') throw Error('作品或世界观不能归入其他容器');
+    return;
+  }
+  if ((type === 'idea' || type === 'canvas') && bookId === '') return;
+  if (sharedTypes.has(type)) { container(ctx, bookId); return; }
   book(ctx, bookId);
 }
 function get(ctx, id, type, bookId, allowDeleted = false) {
@@ -94,18 +119,23 @@ function get(ctx, id, type, bookId, allowDeleted = false) {
   if (!r || (type && r.type !== type)) throw Error('记录不存在或类型不符');
   if (bookId !== undefined && scopeId(r) !== bookId) throw Error('记录不属于指定作品');
   if (r.deleted && !allowDeleted) throw Error('记录在回收站，请先恢复');
-  if (r.type !== 'book' && !(r.deleted && allowDeleted)) checkOwner(ctx, r.type, r.bookId);
+  if (r.type !== 'book' && r.type !== 'world' && !(r.deleted && allowDeleted)) checkOwner(ctx, r.type, r.bookId);
   return r;
 }
-function visible(ctx, bookId) {
+function visible(ctx, bookId, includeShared = false) {
   if (bookId !== undefined) {
-    if (bookId === '') return ctx.records.filter(r => !r.deleted && r.type === 'idea' && !r.bookId);
-    book(ctx, bookId);
-    return ctx.records.filter(r => !r.deleted && scopeId(r) === bookId);
+    if (bookId === '') return ctx.records.filter(r => !r.deleted && (r.type === 'idea' || r.type === 'canvas') && !r.bookId);
+    const owner = container(ctx, bookId);
+    const ids = new Set([owner.id]);
+    if (includeShared && owner.type === 'book' && owner.meta?.worldId) {
+      const w = ctx.records.find(r => r.id === owner.meta.worldId && r.type === 'world' && !r.deleted);
+      if (w) ids.add(w.id);
+    }
+    return ctx.records.filter(r => !r.deleted && (ids.has(scopeId(r)) && (scopeId(r) === owner.id || sharedTypes.has(r.type))));
   }
-  const owners = new Set(ctx.records.filter(r => r.type === 'book' && !r.deleted).map(r => r.id));
-  return ctx.records.filter(r => !r.deleted && (r.type === 'book' ||
-    (r.bookId ? owners.has(r.bookId) : r.type === 'idea')));
+  const owners = new Set(ctx.records.filter(r => (r.type === 'book' || r.type === 'world') && !r.deleted).map(r => r.id));
+  return ctx.records.filter(r => !r.deleted && (r.type === 'book' || r.type === 'world' ||
+    (r.bookId ? owners.has(r.bookId) : (r.type === 'idea' || r.type === 'canvas'))));
 }
 function checkRev(r, rev) {
   if (rev !== undefined && r.rev !== rev) throw Error('版本冲突，请重新读取记录后再修改');
@@ -184,11 +214,12 @@ module.exports = function registerRecords(add) {
     const map = { [role ? 'name' : 'title']: 'title', tag: 'tag', markdown: 'body', order: 'order',
       ...(idea ? { pinned: 'pinned', archived: 'archived' } : {}) };
     const extra = idea ? '省略 bookId 查全部，空串查未归属；默认含已归档。' :
-      chapter ? '按写作顺序排列，同一分卷使用相同 tag。' : '详细资料保存在 markdown 正文中。';
+      chapter ? '按写作顺序排列，同一分卷使用相同 tag。' : '详细资料保存在 markdown 正文中。可传 includeShared 含绑定共享世界观条目。';
+    const listProps = { ...scope, tag: props.tag, ...flags, ...page, ...(sharedTypes.has(type) ? { includeShared: bool('同时包含作品绑定共享世界观的条目') } : {}) };
     read(listName, '分页列出' + label + '，可按' + tagLabel + '精确筛选。' + extra,
-      { ...scope, tag: props.tag, ...flags, ...page }, ownerKeys, (a, ctx) => {
+      listProps, ownerKeys, (a, ctx) => {
         if (!idea && !a.bookId) throw Error('必须指定所属作品');
-        const rows = visible(ctx, a.bookId).filter(r => r.type === type &&
+        const rows = visible(ctx, a.bookId, a.includeShared === true).filter(r => r.type === type &&
           (a.tag === undefined || r.tag === a.tag) && (a.archived === undefined || a.archived === r.archived) &&
           (a.pinned === undefined || a.pinned === r.pinned));
         return list(rows.sort(chapter || type === 'event' ? byOrder : pinnedFirst), a);
@@ -225,6 +256,7 @@ module.exports = function registerRecords(add) {
     book(ctx, bookId);
     const fallback = a.type === 'chapter' ? chapterTitle(ctx, bookId) : clip(source.body.trim().split('\n', 1)[0], 60);
     return create(ctx, a.type, { title: source.title || fallback, body: source.body, bookId,
+      ...(a.type === 'foreshadow' ? { meta: { status: 'planted', importance: 'normal', clues: [] } } : {}),
       ...fields(a, { title: 'title', tag: 'tag', order: 'order' }) });
   });
 
@@ -246,8 +278,8 @@ module.exports = function registerRecords(add) {
   }, ['id'], (a, ctx) => {
     const source = get(ctx, a.id, null, a.bookId);
     checkRev(source, a.expectedRev);
-    const copy = (r, bookId, title) => ctx.create(r.type, { bookId, title, body: r.body, tag: r.tag,
-      pinned: r.pinned, archived: r.archived, order: r.order });
+    const copy = (r, bookId, title, meta = r.meta) => ctx.create(r.type, { bookId, title, body: r.body, tag: r.tag,
+      pinned: r.pinned, archived: r.archived, order: r.order, ...(meta !== undefined ? { meta } : {}) });
     if (source.type !== 'book') {
       const bookId = a.targetBookId ?? source.bookId;
       checkOwner(ctx, source.type, bookId);
@@ -259,7 +291,22 @@ module.exports = function registerRecords(add) {
     const name = a.title?.trim() ?? (clip(source.title, 116) + '（副本）');
     if (!name || name.length > 120) throw Error('作品名称须为 1 到 120 个字符');
     const next = copy(source, '', name);
-    const rows = visible(ctx, source.id).filter(r => r.type !== 'book').map(r => copy(r, next.id, r.title));
+    const orig = visible(ctx, source.id).filter(r => r.type !== 'book');
+    const created = orig.map(r => copy(r, next.id, r.title));
+    const remap = new Map([[source.id, next.id]]);
+    orig.forEach((r, i) => remap.set(r.id, created[i].id));
+    const mapId = v => remap.get(v) || v;
+    const rows = created.map(r => {
+      if (!r.meta) return r;
+      const m = JSON.parse(JSON.stringify(r.meta));
+      for (const k of ['volumeId', 'chapterId', 'fromRoleId', 'toRoleId', 'plantedChapterId', 'targetChapterId', 'resolvedChapterId']) {
+        if (m[k]) m[k] = mapId(m[k]);
+      }
+      if (Array.isArray(m.roleIds)) m.roleIds = m.roleIds.map(mapId);
+      if (Array.isArray(m.clues)) m.clues.forEach(c => { if (c.chapterId) c.chapterId = mapId(c.chapterId); });
+      if (Array.isArray(m.nodes)) m.nodes.forEach(n => { if (n.refId) n.refId = mapId(n.refId); });
+      return { ...r, meta: m };
+    });
     ctx.commit([next, ...rows]);
     return { ...summary(next), copiedCount: rows.length };
   });
@@ -329,18 +376,33 @@ module.exports = function registerRecords(add) {
     const q = a.query.trim().toLowerCase();
     if (!q) throw Error('请输入搜索关键词');
     const hits = [];
-    for (const r of visible(ctx, a.bookId)) {
+    for (const r of visible(ctx, a.bookId, true)) {
       if (a.type && r.type !== a.type) continue;
+      let matched = false;
       for (const key of ['title', 'tag', 'body']) {
         const index = r[key].toLowerCase().indexOf(q);
         if (index < 0) continue;
-        hits.push({ r, key, index });
+        hits.push({ r, key, text: r[key], index });
+        matched = true;
         break;
+      }
+      if (!matched && r.meta) {
+        const extra = [];
+        if (r.type === 'canvas' && Array.isArray(r.meta.nodes)) {
+          for (const n of r.meta.nodes) extra.push(n.title || '', n.text || '', n.label || '');
+        }
+        if (r.type === 'foreshadow') {
+          extra.push(r.meta.plantedNote || '', r.meta.resolvedNote || '');
+          if (Array.isArray(r.meta.clues)) for (const c of r.meta.clues) extra.push(c.note || '');
+        }
+        if (r.type === 'scene') extra.push(r.meta.pov || '', r.meta.location || '', r.meta.goal || '', r.meta.conflict || '');
+        const blob = extra.filter(Boolean).join(' ');
+        const index = blob.toLowerCase().indexOf(q);
+        if (index >= 0) hits.push({ r, key: 'meta', text: blob, index });
       }
     }
     hits.sort((a, b) => recent(a.r, b.r));
-    return list(hits, a, ({ r, key, index }) => {
-      const text = r[key];
+    return list(hits, a, ({ r, key, text, index }) => {
       let start = Math.max(0, index - 50);
       if (splitsPair(text, start)) start--;
       return { ...summary(r), field: key === 'body' ? 'markdown' : key, excerpt: clip(text.slice(start), 240) };
@@ -348,19 +410,29 @@ module.exports = function registerRecords(add) {
   });
   read('stats_get', '统计可见作品、章节、正文字数、未归档和已归档灵感、角色、设定及事件。字数与写作台一致，忽略空白。', scope, [],
     (a, ctx) => stats(visible(ctx, a.bookId)));
-  read('compile_book', '按写作台导出顺序拼出书名、分卷、章名与正文。逐页读取 text，并原样拼接，直到 nextOffset 为空。', {
+  read('compile_book', '按写作台导出顺序拼出书名、分卷、章名与正文（含章节下属场景）。逐页读取 text，并原样拼接，直到 nextOffset 为空。', {
     ...scope, ...textPage,
   }, ['bookId'], (a, ctx) => {
     const b = book(ctx, a.bookId);
     const chapters = ctx.records.filter(r => r.type === 'chapter' && r.bookId === b.id && !r.deleted).sort(byOrder);
     if (!chapters.length) throw Error('作品还没有可导出的章节');
+    const scenes = ctx.records.filter(r => r.type === 'scene' && r.bookId === b.id && !r.deleted).sort(byOrder);
+    const byChapter = new Map();
+    for (const s of scenes) {
+      const cid = s.meta?.chapterId || '';
+      if (!byChapter.has(cid)) byChapter.set(cid, []);
+      byChapter.get(cid).push(s);
+    }
     const parts = [b.title];
     let tag = '';
     for (const r of chapters) {
       if (r.tag && r.tag !== tag) parts.push(r.tag);
       tag = r.tag;
-      parts.push(r.title, r.body);
+      parts.push(r.title);
+      const children = byChapter.get(r.id) || [];
+      if (r.body || !children.length) parts.push(r.body);
+      for (const s of children) if (s.body) parts.push(s.body);
     }
-    return { bookId: b.id, chapters: chapters.length, ...part(parts.join('\n\n'), a, 'text') };
+    return { bookId: b.id, chapters: chapters.length, scenes: scenes.length, ...part(parts.join('\n\n'), a, 'text') };
   });
 };

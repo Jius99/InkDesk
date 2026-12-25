@@ -28,7 +28,7 @@ async function setup(t,phone){
   const command='codex mcp add inkdesk -- node "拾墨.js"';
   t.after(async()=>{await browser.close();assert.deepEqual(errors,[])});
   const origin='http://127.0.0.1:48790';
-  const assets=['index.html','app.css','app.js','icons.js','icon.png'];
+  const assets=['index.html','app.css','app.js','studio.js','icons.js','icon.png'];
   await context.route('**/*',route=>{
     const request=route.request(), url=new URL(request.url());
     const file=url.pathname.slice(1)||'index.html';
