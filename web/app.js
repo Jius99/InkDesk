@@ -399,7 +399,7 @@ function drawDevice(){
   const doLan=(a,t,cls='solid',i='')=>btn('lan',t,i,cls,a);
   let panel='';
   if(isPhone){
-    panel=`<p>${s.wifi?'已连接 Wi-Fi':'请连接家里的 Wi-Fi，离线时仍可记录。'} · ${when(s.lastSync)}</p>`;
+    panel=`<p>${s.wifi?(s.vpn?'已连接局域网（检测到代理）':'已连接局域网 / 热点'):'请连接家庭 Wi-Fi 或开启手机热点，离线时仍可记录。'} · ${when(s.lastSync)}</p>`;
     if(!s.code){
       panel+=`<label class="field">电脑的局域网地址<input id="ip" placeholder="例如 192.168.1.8" value="${esc(s.host||'')}" inputmode="decimal" autocomplete="off"></label>`;
       if(!paired)panel+=`<p>先在电脑「同步与备份」点「配对手机」，在这里输入电脑显示的地址。</p>${doLan('pair','申请配对','solid wide','Link2')}`;

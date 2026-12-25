@@ -14,6 +14,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
 import java.net.Proxy;
 import java.net.SocketTimeoutException;
 import java.net.URL;
@@ -22,6 +26,9 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.List;
 import java.util.Locale;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
@@ -43,19 +50,128 @@ final class Sync {
         return c.getSharedPreferences("inkdesk_sync", Context.MODE_PRIVATE);
     }
 
-    private static Network wifi(Context c) {
+    private static boolean isLanTransport(NetworkCapabilities cap) {
+        return cap != null && !cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                (cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                 cap.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET));
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Network lanNetwork(Context c) {
         try {
             ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
             if (cm == null) return null;
-            Network net = cm.getActiveNetwork();
-            if (net == null) return null;
-            NetworkCapabilities cap = cm.getNetworkCapabilities(net);
-            if (cap == null || !cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                    cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null;
-            return net;
+            Network active = cm.getActiveNetwork();
+            if (active != null && isLanTransport(cm.getNetworkCapabilities(active))) return active;
+            Network[] all = cm.getAllNetworks();
+            if (all == null) return null;
+            for (Network net : all) {
+                if (isLanTransport(cm.getNetworkCapabilities(net))) return net;
+            }
+            return null;
         } catch (SecurityException e) {
             return null;
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean hasVpn(Context c) {
+        try {
+            ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
+            if (cm == null) return false;
+            Network active = cm.getActiveNetwork();
+            NetworkCapabilities cap = active != null ? cm.getNetworkCapabilities(active) : null;
+            if (cap != null && cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return true;
+            Network[] all = cm.getAllNetworks();
+            if (all == null) return false;
+            for (Network net : all) {
+                NetworkCapabilities nc = cm.getNetworkCapabilities(net);
+                if (nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return true;
+            }
+            return false;
+        } catch (SecurityException e) {
+            return false;
+        }
+    }
+
+    private static boolean isPrivateIpv4(byte[] raw) {
+        if (raw == null || raw.length != 4) return false;
+        int a = raw[0] & 255, b = raw[1] & 255;
+        return a == 10 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31);
+    }
+
+    private static int ipv4ToInt(String ip) {
+        String[] parts = ip.split("\\.", -1);
+        int value = 0;
+        for (int i = 0; i < 4; i++) value = (value << 8) | Integer.parseInt(parts[i]);
+        return value;
+    }
+
+    private static boolean isIgnoredInterface(String rawName) {
+        if (rawName == null || rawName.isEmpty()) return true;
+        String name = rawName.toLowerCase(Locale.ROOT);
+        return name.equals("lo") ||
+                name.startsWith("tun") || name.startsWith("tap") || name.startsWith("ppp") ||
+                name.startsWith("wg") || name.startsWith("ipsec") ||
+                name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("pdp") ||
+                name.startsWith("wwan") || name.startsWith("seth") || name.startsWith("clat") ||
+                name.startsWith("v4-") || name.startsWith("dummy") || name.startsWith("sit") ||
+                name.startsWith("gre") || name.startsWith("ip6") || name.startsWith("radio");
+    }
+
+    private static boolean isHotspotOrTetherName(String rawName) {
+        if (rawName == null) return false;
+        String name = rawName.toLowerCase(Locale.ROOT);
+        return name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("softap") ||
+                name.startsWith("rndis") || name.startsWith("usb") || name.startsWith("ncm") ||
+                name.startsWith("br") || name.startsWith("tether") || name.startsWith("p2p") ||
+                (!name.equals("wlan0") && name.startsWith("wlan"));
+    }
+
+    private static List<NetworkInterface> localInterfaces() {
+        List<NetworkInterface> list = new ArrayList<>();
+        try {
+            Enumeration<NetworkInterface> all = NetworkInterface.getNetworkInterfaces();
+            if (all == null) return list;
+            while (all.hasMoreElements()) {
+                NetworkInterface nif = all.nextElement();
+                if (!nif.isUp() || nif.isLoopback() || nif.isPointToPoint()) continue;
+                if (isIgnoredInterface(nif.getName())) continue;
+                for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
+                    InetAddress addr = ia.getAddress();
+                    if (addr instanceof Inet4Address && isPrivateIpv4(addr.getAddress())) {
+                        list.add(nif);
+                        break;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Some Android builds may restrict interface enumeration.
+        }
+        return list;
+    }
+
+    private static String matchedLocalInterface(String targetIp) {
+        int target = ipv4ToInt(targetIp);
+        for (NetworkInterface nif : localInterfaces()) {
+            for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
+                InetAddress addr = ia.getAddress();
+                if (!(addr instanceof Inet4Address)) continue;
+                byte[] raw = addr.getAddress();
+                if (!isPrivateIpv4(raw)) continue;
+                int prefix = ia.getNetworkPrefixLength();
+                if (prefix <= 0 || prefix > 32) continue;
+                int mask = prefix == 32 ? -1 : (~0 << (32 - prefix));
+                int local = ((raw[0] & 255) << 24) | ((raw[1] & 255) << 16) |
+                            ((raw[2] & 255) << 8) | (raw[3] & 255);
+                if ((local & mask) == (target & mask)) return nif.getName();
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasLocalNetwork(Context c) {
+        return lanNetwork(c) != null || !localInterfaces().isEmpty();
     }
 
     static JSONObject state(Context c) {
@@ -67,7 +183,8 @@ final class Sync {
                   .put("code", p.getString("code", EMPTY))
                   .put("lastSync", p.getLong("lastSync", 0))
                   .put("error", p.getString("error", EMPTY))
-                  .put("wifi", wifi(c) != null);
+                  .put("wifi", hasLocalNetwork(c))
+                  .put("vpn", hasVpn(c));
         } catch (JSONException impossible) { throw new AssertionError(impossible); }
         return result;
     }
@@ -158,8 +275,10 @@ final class Sync {
         Peer peer = new Peer(pin);
         SSLContext tls = SSLContext.getInstance("TLS");
         tls.init(null, new TrustManager[]{peer}, null);
-        // Bind this connection to the checked Wi-Fi network. No fallback to cellular or a system proxy.
-        HttpsURLConnection conn = (HttpsURLConnection)network.openConnection(url, Proxy.NO_PROXY);
+        // Prefer the underlying Wi-Fi/Ethernet network when bound, or direct local routing for hotspots / VPN LAN bypass.
+        HttpsURLConnection conn = (HttpsURLConnection)(network != null
+                ? network.openConnection(url, Proxy.NO_PROXY)
+                : url.openConnection(Proxy.NO_PROXY));
         try {
             conn.setSSLSocketFactory(tls.getSocketFactory());
             // The PC's certificate identifies the paired PC, independent of a DHCP address change.
@@ -212,6 +331,47 @@ final class Sync {
         } finally { conn.disconnect(); }
     }
 
+    private static final class Reply {
+        final JSONObject body;
+        final Network network;
+        Reply(JSONObject body, Network network) {
+            this.body = body;
+            this.network = network;
+        }
+    }
+
+    private static boolean isRetryableTransportError(Exception e) {
+        if (e instanceof SSLException) return false;
+        if (e instanceof SocketTimeoutException) return true;
+        if (e instanceof InterruptedIOException) return false;
+        return e instanceof IOException;
+    }
+
+    private static Reply postSmart(Context c, String host, String pin, String token,
+                                   JSONObject payload, boolean probe) throws Exception {
+        String ip = address(host);
+        Network lan = lanNetwork(c);
+        String matched = matchedLocalInterface(ip);
+        boolean preferDirect = lan == null || isHotspotOrTetherName(matched);
+        Network first = preferDirect ? null : lan;
+        Network second = preferDirect ? lan : null;
+        try {
+            return new Reply(post(first, ip, pin, token, payload, probe), first);
+        } catch (Exception err) {
+            if (first == second || (!isRetryableTransportError(err) && !(first != null && err instanceof SecurityException)))
+                throw err;
+            checkActive();
+            return new Reply(post(second, ip, pin, token, payload, probe), second);
+        }
+    }
+
+    private static String brief(Throwable e) {
+        String text = e.getMessage();
+        if (text == null || text.trim().isEmpty()) return e.getClass().getSimpleName();
+        text = text.replaceAll("\\s+", " ").trim();
+        return text.length() > 80 ? text.substring(0, 80) : text;
+    }
+
     private static void save(SharedPreferences.Editor edit) throws Problem {
         if (!edit.commit()) throw new Problem("无法保存配对信息，请检查手机剩余空间");
     }
@@ -229,12 +389,10 @@ final class Sync {
             save(p.edit().putString("host", address(host)));
             return 0;
         }
-        Network network = wifi(c);
-        if (network == null) throw new Problem("请将手机和电脑连接到同一个家庭 Wi-Fi");
         if ("pair".equals(action)) {
             if (paired) throw new Problem("请先解除现有配对");
             String ip = address(host);
-            JSONObject reply = post(network, ip, null, null, null, false);
+            JSONObject reply = postSmart(c, ip, null, null, null, false).body;
             String pin = reply.getString("pin"), token = reply.getString("token");
             if (!token.matches("[0-9a-f]{40}")) throw new Problem("配对信息格式不正确");
             String code = sha((pin + ":" + token).getBytes(StandardCharsets.UTF_8))
@@ -249,7 +407,8 @@ final class Sync {
         if (token.isEmpty() || pin.isEmpty()) throw new Problem("请先在电脑和手机上配对");
         // Never read or send the manuscript before *both* people-facing confirmations.
         JSONObject probe = new JSONObject().put("probe", true).put("changes", new org.json.JSONArray());
-        if (!post(network, ip, pin, token, probe, true).optBoolean("approved", false))
+        Reply checked = postSmart(c, ip, pin, token, probe, true);
+        if (!checked.body.optBoolean("approved", false))
             throw new Problem("请先在电脑上核对并确认配对码");
         if (!paired) {
             if (!"confirm".equals(action)) throw new Problem("电脑已确认，请核对两端配对码并点「已核对，同步」");
@@ -262,7 +421,7 @@ final class Sync {
         JSONObject snapshot;
         try { snapshot = Store.snapshot(c); }
         catch (Exception e) { throw new Problem("无法读取手机书库，请检查本地文件"); }
-        JSONObject response = post(network, ip, pin, token, snapshot, false);
+        JSONObject response = post(checked.network, ip, pin, token, snapshot, false);
         checkActive();
         int conflicts = response.getJSONArray("conflicts").length();
         if (!response.has("records") || response.getString("stamp").isEmpty()) throw new Problem("书库响应格式不正确");
@@ -280,10 +439,17 @@ final class Sync {
                 conflicts = perform(c, action, host);
             } catch (Problem e) { error = e.getMessage(); }
             catch (SSLException | GeneralSecurityException e) {
-                error = "无法验证电脑证书，请检查电脑地址、两端时间和配对状态";
-            } catch (SocketTimeoutException e) { error = "连接超时，请检查同一 Wi-Fi 下的电脑是否已开启同步"; }
-            catch (IOException e) { error = "连接失败，请检查电脑地址、家庭 Wi-Fi 和电脑的同步开关"; }
-            catch (JSONException e) { error = "未收到正确的同步数据，请检查两端版本"; }
+                error = "无法验证电脑证书（" + brief(e) + "），请检查电脑地址、两端时间和配对状态";
+            } catch (SocketTimeoutException e) {
+                if (!hasLocalNetwork(c)) error = "连接超时，请确认手机和电脑在同一个 Wi-Fi 或手机热点下";
+                else if (hasVpn(c)) error = "连接超时；检测到手机开启了代理/VPN，请在代理中开启「绕过局域网」或将拾墨加入白名单后重试";
+                else error = "连接超时，请检查同一 Wi-Fi / 热点下的电脑是否已开启同步，以及电脑防火墙是否放行";
+            } catch (IOException e) {
+                String detail = brief(e);
+                if (!hasLocalNetwork(c)) error = "连接失败（" + detail + "），请确认手机和电脑在同一个 Wi-Fi 或手机热点下";
+                else if (hasVpn(c)) error = "连接失败（" + detail + "）；检测到手机开启了代理/VPN，请在代理中开启「绕过局域网」或将拾墨加入白名单后重试";
+                else error = "连接失败（" + detail + "），请检查电脑地址、Wi-Fi / 热点和电脑的同步开关";
+            } catch (JSONException e) { error = "未收到正确的同步数据，请检查两端版本"; }
             catch (Exception e) { error = "同步未完成，请稍后重试"; }
             if (!Thread.currentThread().isInterrupted()) prefs(c).edit().putString("error", error).apply();
             JSONObject result = state(c);
@@ -295,7 +461,7 @@ final class Sync {
 
     static void background(Context c) {
         synchronized (WORK) {
-            if (!Thread.currentThread().isInterrupted() && prefs(c).getBoolean("paired", false) && wifi(c) != null)
+            if (!Thread.currentThread().isInterrupted() && prefs(c).getBoolean("paired", false) && hasLocalNetwork(c))
                 run(c, "sync", EMPTY);
         }
     }

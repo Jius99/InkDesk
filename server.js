@@ -64,7 +64,7 @@ function identify(name){
   return {...agent};
 }
 const saveCfg=()=>atomic(cfg,JSON.stringify(settings));
-const isLocal=ip=>/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)||
+const isLocal=ip=>/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(String(ip||'').replace(/^::ffff:/,''))||
    (process.env.INKDESK_LOOPBACK_TEST==='1'&&ip==='127.0.0.1');
 function state(){
   const addresses=Object.values(os.networkInterfaces()).flat().filter(a=>a.family==='IPv4'&&!a.internal&&isLocal(a.address)).map(a=>a.address);
@@ -78,6 +78,8 @@ function handler(fn){return async(req,res)=>{
 async function remote(req,res){
   if(!isLocal(req.socket.remoteAddress)||req.method!=='POST')bad('仅限家庭网络',403);
   if(req.url==='/pair'){
+    if(Date.now()>=until||pair)bad('请在电脑上点「配对手机」',409);
+    await body(req);
     if(Date.now()>=until||pair)bad('请在电脑上点「配对手机」',409);
     const token=rnd();
     pair={token:hash(token),code:hash(pin+':'+token).slice(0,8).toUpperCase()};
