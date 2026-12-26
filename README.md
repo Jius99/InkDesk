@@ -1,4 +1,4 @@
-# 拾墨 1.3
+# 拾墨 1.4
 
 给个人使用的本地写作台。使用方式见 [使用说明](使用说明.txt)，版本变更见 [更新日志](CHANGELOG.md)。预览图来自独立测试库，正式书库初始为空。
 
@@ -6,17 +6,18 @@
 
 在 [Releases](https://github.com/Jius99/InkDesk/releases) 下载 Windows 便携包或 Android APK。Windows 完整解压后双击「拾墨.exe」。从旧版升级前，请从托盘退出旧程序。安卓可以保留原数据覆盖安装。
 
-1.3 版在离线灵感、章节、人物、设定、时间线与全库搜索基础上，提供完整的长篇创作工坊与 GitHub 自动更新能力，全部支持桌面与安卓端同步及本机 MCP 读写：
-- **卷章场景树与章节细纲**：支持「分卷 → 章节 → 场景」三级折叠大纲、每章独立细纲与写作编辑器右侧实时分栏细纲（本章梗概、主角目标、章末钩子、目标字数进度条、逐条节拍勾选排序与一键转为场景）。
+1.4 版在离线灵感、章节、人物、设定、时间线与全库搜索基础上，提供完整的长篇创作工坊、GitHub 私有仓库跨网云同步与 GitHub 自动更新能力，全部支持桌面与安卓端同步及本机 MCP 读写：
+- **GitHub 私有仓库云同步（Windows + Android）**：支持通过用户自己的 GitHub **私有（Private）仓库**（例如 `owner/my-private-notes`）跨网络双向同步书库，无需局域网或自建服务器。基于 GitHub REST Contents + Git Blobs API 零依赖原生实现，支持空仓库自动初始化、`> 1 MB` 大文件（含角色图集）自动 Blob 读取、`HTTP 409` 并发重试与三方版本合并（并发冲突自动保留冲突副本不丢稿）；内置强制私有仓库安全校验（拒绝向公开仓库推送）与 Token 本机脱敏存储。
+- **卷章场景树与宽屏长细纲工作台**：支持「分卷 → 章节 → 场景」三级折叠大纲、桌面 `1040px` 双栏长细纲编辑器（全程实时自动保存、结构快捷插入、Markdown 预览）以及正文编辑器自动展开的细纲「对照」分栏（支持场景查看所属章细纲、桌面拖拽调宽、手机端置顶防软键盘遮挡）。
 - **无限故事画布**：兼容开放格式 [JSON Canvas 1.0](https://jsoncanvas.org/)，支持自由平移缩放、文本卡、分组框、书库记录引用卡、因果连线以及标准 `.canvas` 导入导出。
 - **人物卡图片与关系图**：角色卡支持上传主头像与最多 8 张配图（PNG / JPG / WebP / GIF 自动压缩并离线双端同步）；交互式 SVG 人物关系图同步展示角色头像，支持拖拽定位、阵营分组着色、单向/双向/无向实虚线关系、点击高亮邻接网络、自动排布与 SVG 导出。
 - **伏笔追踪**：记录伏笔状态（未回收 / 推进中 / 已回收 / 已废弃）、重要度、埋设与回收章节跳转、推进线索时间轴及看板提醒。
 - **跨书共享世界观**：创建独立共享世界观供多部作品绑定，一键跨书共享设定、人物、关系图、时间线、伏笔与画布。
-- **GitHub 自动检查更新**：桌面端与安卓端自动读取 GitHub Releases 最新版本、展示更新日志并弹出非侵入式更新提醒；桌面端支持一键下载安装包并自动校验 SHA-256 哈希，离线环境静默降级不阻塞写作。
+- **GitHub 自动检查更新**：桌面端与安卓端自动读取 GitHub Releases 最新版本（在共享代理/5G IP 触发 API 403 限流时自动回退至 `github.com` 网页/Atom 通道）、展示更新日志并弹出非侵入式更新提醒；桌面端支持一键下载安装包并自动校验 SHA-256 哈希。
 
 ### 本机 MCP
 
-Windows 端共提供 **101 个工具**，也可用 `--read-only` 仅开放 **38 个查询工具**。打开「同步与备份 → Agent 接口」复制本机配置，详见 [MCP 接入和工具列表](MCP.md)。应用没有内置模型、AI 生成按钮或模型密钥。Agent 的网络请求取决于你使用的外部客户端。
+Windows 端共提供 **106 个工具**，也可用 `--read-only` 仅开放 **41 个查询工具**。打开「同步与备份 → Agent 接口」复制本机配置，详见 [MCP 接入和工具列表](MCP.md)。应用没有内置模型、AI 生成按钮或模型密钥。Agent 的网络请求取决于你使用的外部客户端。
 
 ## GitHub 选型记录
 
@@ -30,7 +31,8 @@ Windows 端共提供 **101 个工具**，也可用 `--read-only` 仅开放 **38 
 | [MoShen 墨参](https://github.com/M1r0er/moshen) · MIT | 个人本地优先写作台，把伏笔追踪、关系星图与资料整理交给 Agent 而不代笔 | 保持不内置 AI 模型与密钥的原则，将伏笔追踪、关系图、世界观、画布和场景树全部开放为本机 MCP 工具。 |
 | [Kindling](https://github.com/smith-and-web/kindling) · MIT & [51mazi](https://github.com/xiaoshengxianjun/51mazi) · MIT | 卷-章-场景树状大纲、写作时常驻大纲分栏与多书共享设定集交互 | 保持现有 `version: 1` 统一记录与离线冲突合并模型，平滑扩展工坊记录、章节细纲分栏与可选 `meta` 字段。 |
 | [novel-outline-craft](https://github.com/CrazyDave12138/novel-outline-craft) · MIT | 中文网文逐章细纲结构（本章目标、节拍拆分、出场人物、伏笔呼应、章末钩子） | 在每章 `meta` 内落地结构化细纲节拍与一键转场景工具，支持全文检索、双端同步与 MCP 全量读写。 |
-| [update-electron-app](https://github.com/electron/update-electron-app) · MIT & [BlueTodo-Monitor](https://github.com/bray8en-ux/BlueTodo-Monitor) · MIT | 基于 GitHub Releases API 的轻量级更新检测与 SHA-256 校验思路 | 不引入 Electron，分别以零依赖 `updater.js`（Node.js）和 `Updater.java`（Android）实现后端/原生检查与校验下载，保持前端 CSP 零外链。 |
+| [update-electron-app](https://github.com/electron/update-electron-app) · MIT & [BlueTodo-Monitor](https://github.com/bray8en-ux/BlueTodo-Monitor) · MIT | 基于 GitHub Releases API 的轻量级更新检测与 SHA-256 校验思路 | 不引入 Electron，分别以零依赖 `updater.js`（Node.js）和 `Updater.java`（Android）实现后端/原生检查、403 网页回退与校验下载，保持前端 CSP 零外链。 |
+| [obsidian-git](https://github.com/Vinzent03/obsidian-git) · MIT、[isomorphic-git](https://github.com/isomorphic-git/isomorphic-git) · MIT & [Obsidian-GitHub-Sync](https://github.com/kevinmkchin/Obsidian-GitHub-Sync) · MIT | 以个人私有 GitHub 仓库作为免费跨端云同步后端，借助 Fine-Grained PAT 与 REST Contents API 免除手机端本地 Git 二进制依赖 | 不打包 `git` 或重量级 `isomorphic-git`，分别用零依赖 `gh-sync.js`（Node.js）与 `GitHubSync.java`（Android）基于 Contents + Git Blobs API 实现跨网双向三方合并，强制校验 `private=true` 杜绝误推公开仓库。 |
 
 功能设计参考以上项目的公开说明。写作、同步与启动器代码独立实现。界面图标来自 Lucide，许可见 [THIRD-PARTY.txt](web/THIRD-PARTY.txt)。便携版附带 Node.js 及其授权文件。
 

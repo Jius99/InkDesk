@@ -129,6 +129,29 @@ public final class MainActivity extends Activity {
                 }catch(Exception e){js("window.syncDone({error:'暂时无法连接电脑'})");}
             });
         }
+        @JavascriptInterface public String ghSyncState(){return GitHubSync.state(getApplicationContext()).toString();}
+        @JavascriptInterface public String ghSyncConfig(String json){return GitHubSync.setConfig(getApplicationContext(),json).toString();}
+        @JavascriptInterface public void ghSyncTest(){
+            queue.execute(()->{
+                try{JSONObject result=GitHubSync.test(getApplicationContext());
+                    js("window.ghSyncTestDone && window.ghSyncTestDone("+result.toString()+")");
+                }catch(Exception e){js("window.ghSyncTestDone && window.ghSyncTestDone({ok:false,error:'检测失败'})");}
+            });
+        }
+        @JavascriptInterface public void ghSyncRun(String mode,boolean dryRun){
+            queue.execute(()->{
+                try{JSONObject result=GitHubSync.sync(getApplicationContext(),mode,dryRun);
+                    js("window.ghSyncDone && window.ghSyncDone("+result.toString()+")");
+                }catch(Exception e){js("window.ghSyncDone && window.ghSyncDone({ok:false,error:'GitHub 同步失败'})");}
+            });
+        }
+        @JavascriptInterface public void ghSyncHistory(int limit){
+            queue.execute(()->{
+                try{JSONObject result=GitHubSync.history(getApplicationContext(),limit);
+                    js("window.ghSyncHistoryDone && window.ghSyncHistoryDone("+result.toString()+")");
+                }catch(Exception e){js("window.ghSyncHistoryDone && window.ghSyncHistoryDone({ok:false,error:'读取提交历史失败'})");}
+            });
+        }
         @JavascriptInterface public void exportFile(String name,String payload){
             runOnUiThread(()->{
                 pendingExport=payload;

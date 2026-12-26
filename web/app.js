@@ -519,6 +519,7 @@ function drawDevice(){
   }
   $('#device').innerHTML=`<section class="card"><h2>${icon('Wifi')}家庭 Wi-Fi 同步<span class="dot">${busy?'正在连接':paired?'已配对':s.code?'待确认':'未配对'}</span></h2>
   ${panel}${s.error?`<p class="warn">${esc(s.error)}</p>`:''}</section>
+  ${window.InkStudio?InkStudio.renderGitHubSyncCard(s.githubSync,isPhone):''}
   ${window.InkStudio?InkStudio.renderUpdateCard(s.update,isPhone):''}
   <section class="card"><h2>${icon('Database')}数据与备份</h2><p>JSON 备份包含所有作品、灵感和回收站。导入时新建副本，保留原记录。TXT 和 Markdown 会作为单章导入。</p>
   <div class="row wrap">${btn('backup','备份全部','Download','soft')}${btn('import','导入文件','Upload','soft')}${btn('compile','导出作品','BookOpen','soft')}</div>
@@ -572,6 +573,88 @@ window.updateDone=upd=>{
   if(upd?.error)toast(upd.error);
   else if(page==='sync')toast(upd?.updateAvailable?'发现新版本 '+(upd.tagName||'v'+upd.latestVersion):'当前已是最新版本');
 };
+let ghAutoLast=0;
+async function ghSyncConfig(patch){
+  if(isPhone){
+    if(!InkDeskBridge.ghSyncConfig)return false;
+    const res=JSON.parse(InkDeskBridge.ghSyncConfig(JSON.stringify(patch)));
+    if(res.error){toast(res.error);return false}
+    state={...state,githubSync:res};
+    if(page==='sync')drawDevice();
+    toast('已保存 GitHub 云同步配置');
+    return true;
+  }
+  try{
+    const res=await api('ghsync/config',patch);
+    state={...state,githubSync:res};
+    if(page==='sync')drawDevice();
+    toast('已保存 GitHub 云同步配置');
+    return true;
+  }catch(e){toast(e.message);return false}
+}
+async function ghSyncTest(){
+  if(isPhone){
+    if(!InkDeskBridge.ghSyncTest)return;
+    InkDeskBridge.ghSyncTest();
+    return;
+  }
+  try{
+    const res=await api('ghsync/test',{});
+    toast(`私有仓库 ${res.repo} 连接正常（${res.remoteExists?`云端已有 ${res.remoteRecords} 条记录`:'云端尚未初始化，首次同步将自动创建'}）`);
+  }catch(e){toast('连接检测失败：'+e.message)}
+}
+async function ghSyncRun(mode='sync',dryRun=false){
+  saveEdit();if(savingErr){toast('请先解决本机保存错误');return}
+  if(isPhone){
+    if(!InkDeskBridge.ghSyncRun)return;
+    ghAutoLast=Date.now();
+    InkDeskBridge.ghSyncRun(mode,!!dryRun);
+    return;
+  }
+  try{
+    const res=await api('ghsync/sync',{mode,dryRun});
+    if(res.db)refreshRows(res.db);
+    if(res.state)state=res.state;
+    else if(res.status)state={...state,githubSync:res.status};
+    if(page==='sync')drawDevice();else if(!editing)refreshList();
+    toast(res.conflicts?`云同步完成（拉取 ${res.pulled} / 推送 ${res.pushed}，保留 ${res.conflicts} 个冲突副本）`:`云同步完成（拉取 ${res.pulled} · 推送 ${res.pushed}）`);
+  }catch(e){
+    try{state=await api('state')}catch{}
+    if(page==='sync')drawDevice();
+    toast('GitHub 同步失败：'+e.message);
+  }
+}
+async function ghSyncHistory(limit=15){
+  if(isPhone){
+    if(!InkDeskBridge.ghSyncHistory)return;
+    InkDeskBridge.ghSyncHistory(limit);
+    return;
+  }
+  try{
+    const res=await api('ghsync/history',{limit});
+    window.InkStudio?.openGitHubSyncHistoryModal(res);
+  }catch(e){toast('读取提交历史失败：'+e.message)}
+}
+window.ghSyncTestDone=res=>{
+  window.InkStudio?.setGhSyncBusy(false);
+  if(page==='sync')drawDevice();
+  if(res?.ok)toast(`私有仓库 ${res.repo} 连接正常（${res.remoteExists?`云端已有 ${res.remoteRecords} 条记录`:'云端空仓库，首次同步将自动初始化'}）`);
+  else toast('连接检测失败：'+(res?.error||'未知错误'));
+};
+window.ghSyncDone=res=>{
+  window.InkStudio?.setGhSyncBusy(false);
+  const before=stamp;
+  if(res?.status)state={...state,githubSync:res.status};
+  try{refreshRows(JSON.parse(InkDeskBridge.load()))}catch(e){failed(e.message)}
+  if(res?.ok){
+    toast(res.conflicts?`云同步完成（拉取 ${res.pulled} / 推送 ${res.pushed}，保留 ${res.conflicts} 个冲突副本）`:`云同步完成（拉取 ${res.pulled} · 推送 ${res.pushed}）`);
+  }else if(res?.error){toast('GitHub 同步失败：'+res.error)}
+  if(page==='sync')drawDevice();else if(before!==stamp&&!editing)refreshList();
+};
+window.ghSyncHistoryDone=res=>{
+  if(res?.ok)window.InkStudio?.openGitHubSyncHistoryModal(res);
+  else toast('读取提交历史失败：'+(res?.error||'未知错误'));
+};
 function mobile(action='sync',host=''){
   if(busy)return;
   saveEdit();if(savingErr){toast('请先保存本机修改');return}
@@ -599,9 +682,11 @@ async function poll(){
     if(isPhone){
       const current=JSON.parse(InkDeskBridge.state());
       if(InkDeskBridge.updateState)current.update=JSON.parse(InkDeskBridge.updateState());
+      if(InkDeskBridge.ghSyncState)current.githubSync=JSON.parse(InkDeskBridge.ghSyncState());
       const changed=JSON.stringify(current)!==JSON.stringify(state);
       state=current;
       if(state.paired&&state.wifi&&Date.now()-lastTry>=20000&&!$('#ip:focus'))mobile();
+      else if(state.githubSync?.autoSync&&state.githubSync?.configured&&Date.now()-ghAutoLast>=60000&&!editing)ghSyncRun('sync',false);
       else if(changed&&page==='sync'&&!$('#ip:focus'))drawDevice();
     }else{
       const current=await api('state');
@@ -808,11 +893,11 @@ document.addEventListener('keydown',e=>{
 (async()=>{
   try{
     if(window.InkStudio)InkStudio.init({
-      getItems:()=>items,getSelected:()=>selected,getPage:()=>page,getQuery:()=>query,getEditing:()=>editing,
+      getItems:()=>items,getSelected:()=>selected,getPage:()=>page,getQuery:()=>query,getEditing:()=>editing,getState:()=>state,
       find,books,active,words,when,esc,icon,btn,ib,uuid,newRow,revise,update,
       pop,closePop,toast,openEditor,saveEdit,syncEditorOld:r=>{if(editing===r.id)editorOld=r},
       render,drawSync:drawDevice,go,output,start,kinds,setBook,
-      checkUpdate,setUpdateConfig,downloadUpdate
+      checkUpdate,setUpdateConfig,downloadUpdate,ghSyncConfig,ghSyncTest,ghSyncRun,ghSyncHistory
     });
     if(ls.recover)pending=new Map(JSON.parse(ls.recover).map(x=>[x.id,x]));
     if(isPhone){
@@ -820,6 +905,9 @@ document.addEventListener('keydown',e=>{
       if(InkDeskBridge.updateState){
         state.update=JSON.parse(InkDeskBridge.updateState());
         if(state.update?.autoCheck&&InkDeskBridge.checkUpdate)InkDeskBridge.checkUpdate(false);
+      }
+      if(InkDeskBridge.ghSyncState){
+        state.githubSync=JSON.parse(InkDeskBridge.ghSyncState());
       }
     }
     refreshRows(isPhone?JSON.parse(InkDeskBridge.load()):await api('load'));

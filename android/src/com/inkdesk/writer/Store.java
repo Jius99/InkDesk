@@ -71,4 +71,21 @@ final class Store {
         }
         write(c,current.put("records",new JSONArray(all.values())).put("stamp",response.getString("stamp")));
     }
+    static synchronized JSONObject applyCloudMerged(Context c, JSONArray beforeRecords, JSONArray mergedRecords)throws Exception{
+        JSONObject current=read(c);
+        Map<String,JSONObject> before=index(beforeRecords);
+        Map<String,JSONObject> all=index(mergedRecords);
+        // Preserve any local edits made while the cloud sync request was in flight.
+        for(JSONObject local:index(current.getJSONArray("records")).values()){
+            String id=local.getString("id"), rev=local.optString("rev","");
+            JSONObject snap=before.get(id);
+            if(snap==null||!snap.optString("rev","").equals(rev)){
+                all.put(id,local);
+            }
+        }
+        String newStamp=UUID.randomUUID().toString().replace("-","");
+        JSONObject next=current.put("records",new JSONArray(all.values())).put("stamp",newStamp);
+        write(c,next);
+        return next;
+    }
 }

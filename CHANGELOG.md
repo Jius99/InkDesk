@@ -2,6 +2,18 @@
 
 本文件记录拾墨（InkDesk）各版本的功能变更与问题修复。所有更新包均仅包含程序与静态资源，不包含用户书稿、设备配对信息、证书或签名文件。
 
+## v1.4.0 (2026-12-26)
+
+### 新增功能（双端云同步 + 全量 MCP 支持）
+- **GitHub 私有仓库云同步（Windows + Android）**：
+  - 桌面端新增零依赖 `gh-sync.js`，安卓端新增原生 `GitHubSync.java`，基于 GitHub REST Contents + Git Blobs API 实现免本地 Git 的跨网络双向云同步（不放宽前端 CSP，支持 5G / Wi-Fi / 代理环境）。
+  - **强制私有仓库安全护栏**：同步与检测前强制通过 GitHub API 核验目标仓库 `private === true`，拒绝向任何公开仓库推送书稿；Personal Access Token 仅保存在本机私密配置中，任何接口与 MCP 返回均只展示脱敏掩码。
+  - **健壮同步协议**：原生支持空私有仓库自动初始化提交、含角色图集等 `> 1 MB` 书库自动切换 Git Blobs API 读取、`HTTP 409` 并发写入自动重拉重试，以及基于 `(local, remote, lastSyncedRevs)` 的三方版本合并（并发编辑同一条记录自动保留冲突副本不丢稿）。
+  - 在「同步与备份 → GitHub 私有仓库云同步」提供可视化配置弹窗、连接测试、立即同步、自动同步开关及云端提交历史时间线。
+- **MCP 工具扩展至 106 个（只读模式 41 个）**：
+  - 新增 5 个 GitHub 私有仓库云同步工具：`github_sync_status`（只读）、`github_sync_test`（只读）、`github_sync_history`（只读）、`github_sync_config`（写入）、`github_sync_run`（写入，支持 `mode: sync|pull|push` 与 `dryRun: true` 预览）。
+- **安卓版本递增**：`versionCode` 递增至 `8`（`versionName: 1.4.0`），沿用原签名密钥，可直接覆盖安装并保留本地书库。
+
 ## v1.3.2 (2026-12-25)
 
 ### 优化与改进

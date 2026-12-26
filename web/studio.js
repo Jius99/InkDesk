@@ -20,6 +20,7 @@ window.InkStudio = (() => {
   let outSaveTimer = null;
   let dirtyOutline = null;
   let updBusy = false;
+  let ghSyncBusy = false;
   let pickingRoleId = '';
 
   const OUT_SNIPPETS = [
@@ -1563,7 +1564,7 @@ window.InkStudio = (() => {
 
   function renderUpdateCard(upd, isPhone) {
     const esc = C.esc;
-    const u = upd || { currentVersion: '1.3.2', repo: 'Jius99/InkDesk', autoCheck: true, checkedAt: 0, latestVersion: '', tagName: '', hasUpdate: false, updateAvailable: false, assets: [], error: '' };
+    const u = upd || { currentVersion: '1.4.0', repo: 'Jius99/InkDesk', autoCheck: true, checkedAt: 0, latestVersion: '', tagName: '', hasUpdate: false, updateAvailable: false, assets: [], error: '' };
     const statusText = updBusy ? '正在检查…' : u.updateAvailable ? ('有新版本 ' + (u.tagName || 'v' + u.latestVersion)) : u.latestVersion ? '已是最新版本' : '待检查';
     const checkedLabel = u.checkedAt ? C.when(u.checkedAt) : '尚未检查';
     const winAsset = (u.assets || []).find(a => a.target === 'windows');
@@ -1587,6 +1588,82 @@ window.InkStudio = (() => {
       ${u.error ? `<p class="warn">${esc(u.error)}</p>` : ''}
       <p><small>仅向 GitHub Releases 读取版本元数据，不上传任何本地书稿；Windows 下载后会自动校验 SHA-256 哈希。</small></p>
     </section>`;
+  }
+
+  // ==================== 6.5 GitHub 私有仓库云同步 UI ====================
+  function renderGitHubSyncCard(gh, isPhone) {
+    const esc = C.esc;
+    const g = gh || { enabled: false, configured: false, repo: '', branch: 'main', filePath: 'inkdesk/library.json', hasToken: false, tokenMask: '', autoSync: false, syncing: false, lastSyncAt: 0, lastStatus: '', lastError: '', lastCommitSha: '', lastSummary: null, repoUrl: '' };
+    const busyNow = ghSyncBusy || g.syncing;
+    const statusText = busyNow ? '同步中…'
+      : g.lastStatus === 'error' ? '同步失败'
+      : g.lastStatus === 'conflict' ? '已合并（含冲突副本）'
+      : g.lastSyncAt && g.configured ? '已同步'
+      : g.configured ? '已配置' : '未配置';
+    const sum = g.lastSummary;
+    const pills = sum ? `<div class="ghs-pills">
+      <em class="pill">拉取 ${Number(sum.pulled) || 0}</em>
+      <em class="pill">推送 ${Number(sum.pushed) || 0}</em>
+      ${sum.conflicts ? `<em class="pill badge-amber">冲突副本 ${sum.conflicts}</em>` : ''}
+      <em class="pill">共 ${Number(sum.totalRecords) || 0} 条</em>
+      ${g.lastCommitSha ? `<em class="pill">提交 ${esc(g.lastCommitSha.slice(0, 7))}</em>` : ''}
+    </div>` : '';
+    const actions = [];
+    if (g.configured) {
+      actions.push(C.btn('st_ghs_run', busyNow ? '同步中…' : '立即同步', 'RefreshCw', 'solid', 'sync'));
+      actions.push(C.btn('st_ghs_test', '测试连接', 'ShieldCheck', 'soft'));
+      actions.push(C.btn('st_ghs_auto', g.autoSync ? '自动同步：开' : '自动同步：关', 'CheckCircle2', 'soft', g.autoSync ? '0' : '1'));
+      actions.push(C.btn('st_ghs_hist', '云端记录', 'History', 'plain'));
+      actions.push(C.btn('st_ghs_cfg_open', '修改配置', 'Settings2', 'plain'));
+    } else {
+      actions.push(C.btn('st_ghs_cfg_open', '配置私有仓库与 Token', 'Settings2', 'solid'));
+    }
+    return `<section class="card ghs-card">
+      <h2>${C.icon('CloudCheck', 21)}GitHub 私有仓库云同步<span class="dot">${esc(statusText)}</span></h2>
+      ${g.configured
+        ? `<p>私有仓库 <code>${esc(g.repo)}</code> · 分支 <code>${esc(g.branch || 'main')}</code> · 路径 <code>${esc(g.filePath || 'inkdesk/library.json')}</code> · Token <code>${esc(g.tokenMask || '已配置')}</code>${g.lastSyncAt ? ` · 最近同步：${esc(C.when(g.lastSyncAt))}` : ''}</p>`
+        : `<p>通过你自己的 GitHub <strong>私有（Private）仓库</strong>（如 <code>owner/my-private-notes</code>）在电脑与手机间跨网双向同步书库，支持离线三方合并与冲突副本保留。</p>`}
+      ${pills}
+      <div class="row wrap">${actions.join('')}</div>
+      ${g.lastError ? `<p class="warn">${esc(g.lastError)}</p>` : ''}
+      <p><small>强制校验目标仓库为 Private（拒绝向公开仓库推送）；Token 仅保存在本机配置中，不会随书稿上传。</small></p>
+    </section>`;
+  }
+
+  function openGitHubSyncModal() {
+    const esc = C.esc;
+    const g = C.getState?.()?.githubSync || {};
+    C.pop('配置 GitHub 私有仓库云同步', `
+      <label class="field">GitHub 私有仓库（owner/repo）<input id="ghsRepo" maxlength="201" placeholder="例如：owner/my-private-notes" value="${esc(g.repo || '')}" autocomplete="off"></label>
+      <div class="grid2">
+        <label class="field">分支名称<input id="ghsBranch" maxlength="100" placeholder="main" value="${esc(g.branch || 'main')}" autocomplete="off"></label>
+        <label class="field">远端同步文件路径<input id="ghsPath" maxlength="200" placeholder="inkdesk/library.json" value="${esc(g.filePath || 'inkdesk/library.json')}" autocomplete="off"></label>
+      </div>
+      <label class="field">Personal Access Token（细粒度令牌）
+        <input id="ghsToken" type="password" maxlength="300" autocomplete="off" placeholder="${g.hasToken ? '已保存 ' + esc(g.tokenMask) + '，留空保持不变' : '粘贴 github_pat_... 或 ghp_...'}">
+      </label>
+      <p class="ghs-hint">推荐在 GitHub → Settings → Developer settings → Fine-grained tokens 中创建令牌，<strong>Repository access 仅选择该私有仓库</strong>，并在 Permissions 中开启 <code>Contents: Read and write</code>。</p>
+      <label class="row ghs-chk"><input id="ghsAuto" type="checkbox" ${g.autoSync ? 'checked' : ''}><span>开启自动云同步（启动及修改后自动节流合并）</span></label>
+      <div class="row between wrap" style="margin-top:16px">
+        ${g.hasToken ? C.btn('st_ghs_clear_tok', '清除 Token', 'Trash2', 'danger') : '<span></span>'}
+        <div class="row">${C.btn('close', '取消', '', 'plain')}${C.btn('st_ghs_save_cfg', '保存配置', 'Check', 'solid')}</div>
+      </div>`, 'wide-modal');
+    document.querySelector('#ghsRepo')?.focus();
+  }
+
+  function openGitHubSyncHistoryModal(data) {
+    const esc = C.esc;
+    const list = Array.isArray(data?.commits) ? data.commits : [];
+    const rows = list.length ? list.map(c => `
+      <div class="ghs-commit-row">
+        <div class="row between"><code>${esc(c.shortSha || '')}</code><small>${esc(c.date ? c.date.replace('T', ' ').replace('Z', ' UTC') : '')}</small></div>
+        <b>${esc(c.message || '同步提交')}</b>
+        ${c.author ? `<small>提交者：${esc(c.author)}</small>` : ''}
+      </div>`).join('') : '<div class="empty-mini">该私有仓库目前尚无同步提交记录。</div>';
+    C.pop('GitHub 云同步提交历史', `
+      <p><small>仓库 <code>${esc(data?.repo || '')}</code> · 分支 <code>${esc(data?.branch || 'main')}</code> · 文件 <code>${esc(data?.filePath || '')}</code></small></p>
+      <div class="ghs-commits">${rows}</div>
+      <div class="row end" style="margin-top:14px">${C.btn('close', '关闭', 'Check', 'solid')}</div>`, 'wide-modal');
   }
 
   // ==================== 7. 角色卡图片（头像与图集） ====================
@@ -1959,6 +2036,43 @@ window.InkStudio = (() => {
         if (window.InkDeskBridge?.openReleaseUrl) window.InkDeskBridge.openReleaseUrl(d);
         return true;
       }
+      // GitHub 私有仓库云同步
+      case 'st_ghs_cfg_open': openGitHubSyncModal(); return true;
+      case 'st_ghs_save_cfg': {
+        const repo = document.querySelector('#ghsRepo')?.value.trim() || '';
+        const branch = document.querySelector('#ghsBranch')?.value.trim() || 'main';
+        const filePath = document.querySelector('#ghsPath')?.value.trim() || 'inkdesk/library.json';
+        const token = document.querySelector('#ghsToken')?.value.trim() || '';
+        const autoSync = !!document.querySelector('#ghsAuto')?.checked;
+        const patch = { repo, branch, filePath, autoSync };
+        if (token) patch.token = token;
+        Promise.resolve(C.ghSyncConfig?.(patch)).then(ok => { if (ok !== false) C.closePop(); });
+        return true;
+      }
+      case 'st_ghs_clear_tok': {
+        Promise.resolve(C.ghSyncConfig?.({ clearToken: true })).then(ok => { if (ok !== false) C.closePop(); });
+        return true;
+      }
+      case 'st_ghs_auto': {
+        C.ghSyncConfig?.({ autoSync: d === '1' });
+        return true;
+      }
+      case 'st_ghs_test': {
+        if (ghSyncBusy) return true;
+        ghSyncBusy = true; C.drawSync?.();
+        Promise.resolve(C.ghSyncTest?.()).finally(() => { ghSyncBusy = false; C.drawSync?.(); });
+        return true;
+      }
+      case 'st_ghs_run': {
+        if (ghSyncBusy) return true;
+        ghSyncBusy = true; C.drawSync?.();
+        Promise.resolve(C.ghSyncRun?.(d || 'sync', false)).finally(() => { ghSyncBusy = false; C.drawSync?.(); });
+        return true;
+      }
+      case 'st_ghs_hist': {
+        C.ghSyncHistory?.(15);
+        return true;
+      }
       // 跨书共享世界观
       case 'st_scope': scopeFilter = d; C.render(); return true;
       case 'st_univs': openUniverseManager(); return true;
@@ -2307,6 +2421,7 @@ window.InkStudio = (() => {
     worlds, activeWorld, isSharedRecord, worldName, scopedRecords,
     universeBanner, renderStoryTree, renderForeshadow, renderForeshadowList, renderRelGraph, renderCanvas,
     renderEditorOutline, openChapterOutlineModal, updateBanner, renderUpdateCard,
+    renderGitHubSyncCard, openGitHubSyncHistoryModal, setGhSyncBusy: v => { ghSyncBusy = !!v; },
     outlineChapterFor, chapterHasOutline, syncOutlineForEditor, flushOutlineSave,
     updateOutlineLiveWords, refreshOpenOutline,
     roleAvatar, renderRoleMediaBar, handlePickedImage,

@@ -5,6 +5,7 @@ const {randomBytes,createHash}=require('node:crypto'), {execFileSync}=require('n
 const {merge}=require('./merge');
 const mcp=require('./mcp-tools');
 const {createUpdater}=require('./updater');
+const {createGitHubSync}=require('./gh-sync');
 const home=process.env.INKDESK_HOME||path.join(process.env.LOCALAPPDATA||os.homedir(),'InkDesk');
 const dir=path.join(home,'data'), data=path.join(dir,'library.json'), cfg=path.join(home,'devices.json');
 const port=+(process.env.INKDESK_PORT||43761), lanPort=port+1;
@@ -55,7 +56,17 @@ function storeChanges(changes){
   backup();
   atomic(data,buf);
   db=next;
+  if(typeof ghSync!=='undefined')ghSync.notifyLocalChange();
   return conflicts;
+}
+function applyCloudRecords(records){
+  if(!Array.isArray(records)||records.length>100000)bad('书库记录总数超过 10 万，请先导出备份');
+  const next={version:1,stamp:rnd(),records}, buf=JSON.stringify(next);
+  if(Buffer.byteLength(buf)>max)bad('书库超过 48 MB，请先导出备份');
+  backup();
+  atomic(data,buf);
+  db=next;
+  return db;
 }
 const reply=(res,value,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value))};
 async function body(req){
@@ -78,11 +89,18 @@ const updater=createUpdater({
   getConfig:()=>settings.update||{},
   saveConfig:u=>{settings.update=u;saveCfg();},
 });
+const ghSync=createGitHubSync({
+  currentVersion:mcp.version,
+  getConfig:()=>settings.githubSync||{},
+  saveConfig:g=>{settings.githubSync=g;saveCfg();},
+  getRecords:()=>db.records,
+  applyRecords:applyCloudRecords,
+});
 const isLocal=ip=>/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(String(ip||'').replace(/^::ffff:/,''))||
    (process.env.INKDESK_LOOPBACK_TEST==='1'&&ip==='127.0.0.1');
 function state(){
   const addresses=Object.values(os.networkInterfaces()).flat().filter(a=>a.family==='IPv4'&&!a.internal&&isLocal(a.address)).map(a=>a.address);
-  return {on:!!lan?.listening,addresses,paired:!!settings.token,until,code:pair&&until>Date.now()?pair.code:'',lastSync,error:lanError,stamp:db.stamp,mcp:{...agent},update:updater.summary()};
+  return {on:!!lan?.listening,addresses,paired:!!settings.token,until,code:pair&&until>Date.now()?pair.code:'',lastSync,error:lanError,stamp:db.stamp,mcp:{...agent},update:updater.summary(),githubSync:ghSync.summary()};
 }
 function handler(fn){return async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
@@ -151,7 +169,7 @@ function mcpConfig(){
 }
 function toolContext(){
   const id=()=>randomBytes(12).toString('hex');
-  return {home,records:db.records,state,identify,lan:controlLan,update:updater,id,
+  return {home,records:db.records,state,identify,lan:controlLan,update:updater,githubSync:ghSync,id,
     create(type,fields){
       const now=Date.now();
       const row={title:'',body:'',tag:'',bookId:'',order:now,created:now,updated:now,
@@ -216,10 +234,18 @@ const server=http.createServer(handler(async(req,res)=>{
     case '/api/update/check':return reply(res,await updater.check(input?.force===true));
     case '/api/update/config':try{return reply(res,updater.setConfig(input||{}))}catch(e){bad(e.message||'更新配置无效',400)}
     case '/api/update/download':try{return reply(res,await updater.download(input||{}))}catch(e){bad(e.message||'下载更新失败',400)}
+    case '/api/ghsync/config':try{return reply(res,ghSync.setConfig(input||{}))}catch(e){bad(e.message||'GitHub 同步配置无效',400)}
+    case '/api/ghsync/test':try{return reply(res,await ghSync.test())}catch(e){bad(e.message||'GitHub 私有仓库检测失败',400)}
+    case '/api/ghsync/sync':try{
+      const result=await ghSync.sync(input||{});
+      return reply(res,{...result,db:{version:db.version,stamp:db.stamp,records:db.records},state:state()});
+    }catch(e){bad(e.message||'GitHub 同步失败',400)}
+    case '/api/ghsync/history':try{return reply(res,await ghSync.history(input?.limit))}catch(e){bad(e.message||'读取同步提交历史失败',400)}
     default:bad('找不到页面',404);
   }
 }));
 server.listen(port,'127.0.0.1',()=>{
   if(settings.on)enable().catch(()=>{lanError='同步服务启动失败，请尝试重新开启。'});
   updater.scheduleStartup();
+  ghSync.scheduleStartup();
 });

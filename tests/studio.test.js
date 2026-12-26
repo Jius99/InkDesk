@@ -14,6 +14,7 @@ const { randomBytes, createHash } = require('node:crypto');
 const mcp = require('../mcp-tools');
 const { merge } = require('../merge');
 const { createUpdater, compareVersions } = require('../updater');
+const { createGitHubSync, mergeThreeWay } = require('../gh-sync');
 
 const studioTools = [
   'universes_list', 'universe_read', 'universe_create', 'universe_update', 'book_bind_universe', 'record_share_to_universe',
@@ -24,6 +25,7 @@ const studioTools = [
   'chapter_outline_read', 'chapter_outline_update', 'chapter_beat_upsert', 'chapter_beat_delete', 'chapter_beats_reorder', 'chapter_outline_to_scenes',
   'role_images_list', 'role_image_add', 'role_image_update',
   'update_check', 'update_config_get', 'update_config_set', 'update_download',
+  'github_sync_status', 'github_sync_config', 'github_sync_test', 'github_sync_run', 'github_sync_history',
 ];
 
 function createHarness(t) {
@@ -34,17 +36,24 @@ function createHarness(t) {
       fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 });
     }
   });
-  let records = [], seq = 1, time = 1000, updCfg = {};
+  let records = [], seq = 1, time = 1000, updCfg = {}, ghCfg = {};
   const id = () => 'st_' + seq++;
   const updater = createUpdater({
     currentVersion: mcp.version, home,
     getConfig: () => updCfg,
     saveConfig: u => { updCfg = u; },
   });
+  const githubSync = createGitHubSync({
+    currentVersion: mcp.version,
+    getConfig: () => ghCfg,
+    saveConfig: g => { ghCfg = g; },
+    getRecords: () => records,
+    applyRecords: next => { records = next; return { records }; },
+  });
   const ctx = {
-    home, id, update: updater,
+    home, id, update: updater, githubSync,
     get records() { return records; },
-    state: () => ({ on: false, addresses: [], paired: false, until: 0, code: '', lastSync: 0, error: '', stamp: 's1', mcp: { name: 'test', lastSeen: 0, tools: mcp.tools().length } }),
+    state: () => ({ on: false, addresses: [], paired: false, until: 0, code: '', lastSync: 0, error: '', stamp: 's1', mcp: { name: 'test', lastSeen: 0, tools: mcp.tools().length }, githubSync: githubSync.summary() }),
     create(type, patch) {
       const row = {
         id: id(), type, bookId: '', rev: id(), base: '', created: ++time, updated: time, order: time,
@@ -68,11 +77,11 @@ function createHarness(t) {
   return { call, ctx, home };
 }
 
-test('全部 101 个 MCP 工具注册完整，46 个工坊与更新工具严格遵守只读隔离与并发控制', t => {
+test('全部 106 个 MCP 工具注册完整，51 个工坊/更新/云同步工具严格遵守只读隔离与并发控制', t => {
   const all = mcp.tools(false);
   const ro = mcp.tools(true);
-  assert.equal(all.length, 101);
-  assert.equal(ro.length, 38);
+  assert.equal(all.length, 106);
+  assert.equal(ro.length, 41);
   for (const name of studioTools) {
     const spec = all.find(x => x.name === name);
     assert.ok(spec, '缺少工坊工具 ' + name);
@@ -369,6 +378,161 @@ test('GitHub API 触发 403 限流时自动回退至 github.com 网页/Atom/expa
   assert.ok(fs.existsSync(dl.path));
 });
 
+test('GitHub 私有仓库云同步：私有校验、空仓库初始化、双端三方冲突合并、>1MB Blob 回退与 409 重试', async t => {
+  const SECRET_TOKEN = 'github_pat_mock_token_123456789999';
+  let fileContentB64 = '';
+  let fileSha = '';
+  let forceBlobFallback = false;
+  let force409Once = false;
+  const commits = [];
+
+  const mockGh = http.createServer(async (req, res) => {
+    const auth = req.headers.authorization || '';
+    if (auth !== 'Bearer ' + SECRET_TOKEN) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Bad credentials' }));
+      return;
+    }
+    const u = new URL(req.url, 'http://127.0.0.1');
+    // 公开仓库应被拒绝
+    if (req.method === 'GET' && u.pathname === '/repos/example/public-repo') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ full_name: 'example/public-repo', private: false, default_branch: 'main', permissions: { push: true } }));
+      return;
+    }
+    // 私有仓库
+    if (req.method === 'GET' && u.pathname === '/repos/example/private-notes') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ full_name: 'example/private-notes', private: true, default_branch: 'main', permissions: { push: true }, html_url: 'https://github.com/example/private-notes' }));
+      return;
+    }
+    // 读取远端文件（支持空仓库 404 及 >1MB encoding: none -> Blob 回退）
+    if (req.method === 'GET' && u.pathname === '/repos/example/private-notes/contents/inkdesk/library.json') {
+      if (!fileSha) { res.writeHead(404); res.end(JSON.stringify({ message: 'Not Found' })); return; }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (forceBlobFallback) {
+        res.end(JSON.stringify({ type: 'file', sha: fileSha, size: Buffer.from(fileContentB64, 'base64').length, encoding: 'none', content: '' }));
+      } else {
+        res.end(JSON.stringify({ type: 'file', sha: fileSha, size: Buffer.from(fileContentB64, 'base64').length, encoding: 'base64', content: fileContentB64 }));
+      }
+      return;
+    }
+    // Git Blobs API 大文件读取
+    if (req.method === 'GET' && u.pathname === '/repos/example/private-notes/git/blobs/' + fileSha) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ sha: fileSha, encoding: 'base64', content: fileContentB64, size: Buffer.from(fileContentB64, 'base64').length }));
+      return;
+    }
+    // 写入远端文件（支持 409 并发冲突模拟）
+    if (req.method === 'PUT' && u.pathname === '/repos/example/private-notes/contents/inkdesk/library.json') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (force409Once) {
+        force409Once = false;
+        res.writeHead(409, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ message: 'sha does not match' }));
+        return;
+      }
+      if (fileSha && body.sha !== fileSha) {
+        res.writeHead(409, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ message: 'stale sha' }));
+        return;
+      }
+      fileContentB64 = body.content;
+      fileSha = createHash('sha1').update(fileContentB64).digest('hex');
+      const cSha = createHash('sha1').update(fileSha + ':' + commits.length).digest('hex');
+      commits.unshift({ sha: cSha, commit: { message: body.message, committer: { date: '2026-12-26T02:00:00Z' }, author: { name: 'InkDesk' } } });
+      res.writeHead(commits.length === 1 ? 201 : 200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ content: { sha: fileSha }, commit: { sha: cSha } }));
+      return;
+    }
+    // 提交历史
+    if (req.method === 'GET' && u.pathname === '/repos/example/private-notes/commits') {
+      if (!commits.length) { res.writeHead(409); res.end(JSON.stringify({ message: 'Git Repository is empty.' })); return; }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(commits));
+      return;
+    }
+    res.writeHead(404); res.end();
+  });
+
+  await once(mockGh.listen(0, '127.0.0.1'), 'listening');
+  const prevApi = process.env.INKDESK_GH_SYNC_API;
+  process.env.INKDESK_GH_SYNC_API = 'http://127.0.0.1:' + mockGh.address().port;
+  t.after(async () => {
+    if (prevApi === undefined) delete process.env.INKDESK_GH_SYNC_API; else process.env.INKDESK_GH_SYNC_API = prevApi;
+    await new Promise(done => mockGh.close(done));
+  });
+
+  const devA = createHarness(t);
+  const devB = createHarness(t);
+
+  // 1. 公开仓库必须被安全护栏拒绝
+  const pubCfg = devA.call('github_sync_config', { repo: 'example/public-repo', token: SECRET_TOKEN });
+  assert.equal(pubCfg.hasToken, true);
+  assert.ok(!JSON.stringify(pubCfg).includes(SECRET_TOKEN), 'Token 明文绝不能出现在返回体中');
+  await assert.rejects(() => devA.call('github_sync_test'), /禁止向公开仓库/);
+  await assert.rejects(() => devA.call('github_sync_run', { mode: 'sync' }), /禁止向公开仓库/);
+
+  // 2. 配置私有仓库并检测空仓库状态 + dryRun
+  devA.call('github_sync_config', { repo: 'example/private-notes', branch: 'main', filePath: 'inkdesk/library.json', token: SECRET_TOKEN });
+  const testRes = await devA.call('github_sync_test');
+  assert.equal(testRes.ok, true);
+  assert.equal(testRes.private, true);
+  assert.equal(testRes.remoteExists, false);
+  const emptyHist = await devA.call('github_sync_history');
+  assert.equal(emptyHist.commits.length, 0);
+
+  // 3. 设备 A 创建作品与章节并同步至空仓库
+  const book = devA.call('book_create', { name: '云同步测试作品' });
+  const ch1 = devA.call('node_create', { bookId: book.id, title: '第一章', markdown: '初始正文' });
+  const dry = await devA.call('github_sync_run', { mode: 'sync', dryRun: true });
+  assert.equal(dry.dryRun, true);
+  assert.equal(dry.toPush, 2);
+  assert.equal(fileSha, '', 'dryRun 不能写入远端');
+
+  const firstSync = await devA.call('github_sync_run', { mode: 'sync', message: '首次云同步' });
+  assert.equal(firstSync.ok, true);
+  assert.equal(firstSync.remoteCreated, true);
+  assert.equal(firstSync.pushed, 2);
+
+  // 4. 设备 B 配置同一私有仓库并拉取合并
+  devB.call('github_sync_config', { repo: 'example/private-notes', token: SECRET_TOKEN });
+  const pullB = await devB.call('github_sync_run', { mode: 'sync' });
+  assert.equal(pullB.pulled, 2);
+  assert.equal(pullB.pushed, 0);
+  assert.equal(devB.call('books_list').total, 1);
+
+  // 5. 并发离线编辑：A 改第一章+建第二章并推送；B 不同步地改第一章+建角色
+  const ch1A = devA.call('node_content_read', { bookId: book.id, nodeId: ch1.id });
+  devA.call('content_write', { bookId: book.id, nodeId: ch1.id, markdown: '设备 A 修改后的第一章', expectedRev: ch1A.rev });
+  devA.call('node_create', { bookId: book.id, title: '第二章', markdown: '来自设备 A' });
+  await devA.call('github_sync_run', { mode: 'sync' });
+
+  const ch1B = devB.call('node_content_read', { bookId: book.id, nodeId: ch1.id });
+  devB.call('content_write', { bookId: book.id, nodeId: ch1.id, markdown: '设备 B 离线改写的第一章', expectedRev: ch1B.rev });
+  devB.call('role_create', { bookId: book.id, name: '阿青', tag: '配角', markdown: '来自设备 B' });
+
+  // 同时开启 >1MB Blob 回退与首次 PUT 409 重试，验证双端无损三方合并
+  forceBlobFallback = true;
+  force409Once = true;
+  const syncB = await devB.call('github_sync_run', { mode: 'sync' });
+  assert.equal(syncB.ok, true);
+  assert.equal(syncB.conflicts, 1, '并发修改同一章应保留 1 份冲突副本');
+  const bOutline = devB.call('book_outline', { bookId: book.id });
+  assert.equal(bOutline.items.length, 3, '应包含第一章、第二章及冲突副本');
+  assert.ok(bOutline.items.some(c => c.title.includes('冲突副本')));
+  assert.equal(devB.call('roles_list', { bookId: book.id }).total, 1);
+
+  // 6. 验证提交历史与 clearToken
+  const hist = await devB.call('github_sync_history', { limit: 10 });
+  assert.ok(hist.commits.length >= 3);
+  const cleared = devB.call('github_sync_config', { clearToken: true });
+  assert.equal(cleared.hasToken, false);
+  assert.equal(cleared.configured, false);
+});
+
 test('merge.js 支持 meta 字段的深层比较与冲突副本保留', () => {
   const baseRec = {
     id: 'fs1', type: 'foreshadow', bookId: 'b1', title: '挂钟', body: '', tag: '主线',
@@ -540,6 +704,10 @@ test('桌面端与手机端工坊 E2E 交互（共享世界观、卷章场景树
   await page.locator('[data-a="st_cv_add_ref"]').click();
   await page.locator('[data-a="st_cv_node_save"]').click();
   assert.equal(await page.locator('.cv-node').count(), 2);
+
+  // 6. 同步页验证 GitHub 私有仓库云同步卡片渲染
+  await page.locator('.side [data-a="nav"][data-id="sync"]').click();
+  await page.locator('.ghs-card', { hasText: 'GitHub 私有仓库云同步' }).waitFor();
 
   // 验证手机端（360px）全部新视图、编辑器置顶细纲与更新页零横向溢出
   await page.setViewportSize({ width: 360, height: 780 });

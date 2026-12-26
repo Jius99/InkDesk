@@ -1,7 +1,7 @@
 'use strict';
 
 // The same registry powers offline discovery in mcp.js and validation on the live desktop.
-const version='1.3.2';
+const version='1.4.0';
 const registry=new Map();
 const validate=(value,schema,field)=>{
   const {type}=schema;
@@ -74,6 +74,27 @@ add('update_download','下载最新 GitHub Release 的安装包到本机 updates
   {target:{type:'string',enum:['windows','android'],description:'下载目标平台包，默认 windows'},
    assetName:{type:'string',minLength:1,maxLength:180,description:'可选，精确指定 Release 附件文件名'}},[],
   (args,c)=>c.update.download(args),'write');
+add('github_sync_status','查看 GitHub 私有仓库云同步配置与状态（仅返回脱敏 Token 摘要，不暴露明文 Token）。',{},[],
+  (_,c)=>c.githubSync.summary(),'read');
+add('github_sync_config','配置 GitHub 私有仓库云同步（仓库 owner/repo、分支、同步路径、Personal Access Token 及自动同步开关）。Token 仅存本机，不返回明文。',
+  {repo:{type:'string',maxLength:201,description:'GitHub 私有仓库，如 owner/my-private-notes'},
+   branch:{type:'string',minLength:1,maxLength:100,description:'分支名，默认 main'},
+   filePath:{type:'string',minLength:1,maxLength:200,description:'远端同步文件路径，默认 inkdesk/library.json'},
+   token:{type:'string',minLength:10,maxLength:300,description:'GitHub Personal Access Token（需具备该私有仓库 Contents 读写权限）'},
+   clearToken:{type:'boolean',description:'为 true 时清除已保存的 Token 并停用云同步'},
+   enabled:{type:'boolean',description:'是否启用 GitHub 私有仓库云同步'},
+   autoSync:{type:'boolean',description:'是否在启动与改动后自动节流同步'}},[],
+  (args,c)=>c.githubSync.setConfig(args),'write');
+add('github_sync_test','检测 GitHub 私有仓库连接、Token 权限与私有属性（强制校验 private=true 防止误推公开仓库），并查询远端同步文件状态。',{},[],
+  (_,c)=>c.githubSync.test(),'read');
+add('github_sync_run','执行 GitHub 私有仓库数据同步（支持双向三方合并 sync、仅拉取 pull、推送 push，支持 dryRun 预览）。并发编辑同一条记录时自动保留冲突副本不丢稿。',
+  {mode:{type:'string',enum:['sync','pull','push'],description:'同步方向：sync（默认双向三方合并）/ pull / push'},
+   dryRun:{type:'boolean',description:'为 true 时仅预览将拉取、推送与冲突的条目数，不写入本机或远端'},
+   message:{type:'string',maxLength:120,description:'可选，自定义 GitHub 提交说明'}},[],
+  (args,c)=>c.githubSync.sync(args),'write');
+add('github_sync_history','查看 GitHub 私有仓库同步文件的近期提交记录（默认 10 条，最多 30 条）。',
+  {limit:{type:'integer',minimum:1,maximum:30,description:'返回提交条数，默认 10'}},[],
+  ({limit},c)=>c.githubSync.history(limit),'read');
 
 function tools(readOnly=false){
   return [...registry.values()].filter(t=>!readOnly||t.mode==='read').map(t=>t.spec);
