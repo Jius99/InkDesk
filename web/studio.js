@@ -20,8 +20,21 @@ window.InkStudio = (() => {
   let outSaveTimer = null;
   let dirtyOutline = null;
   let updBusy = false;
-  let ghSyncBusy = false;
+  let updBusyTimer = null;
+  let ghSyncBusy = '';
+  let ghBusyTimer = null;
   let pickingRoleId = '';
+
+  function setUpdBusy(v) {
+    updBusy = !!v;
+    clearTimeout(updBusyTimer);
+    if (updBusy) updBusyTimer = setTimeout(() => { updBusy = false; C?.drawSync?.(); }, 45000);
+  }
+  function setGhSyncBusy(mode) {
+    ghSyncBusy = mode ? String(mode) : '';
+    clearTimeout(ghBusyTimer);
+    if (ghSyncBusy) ghBusyTimer = setTimeout(() => { ghSyncBusy = ''; C?.drawSync?.(); }, 60000);
+  }
 
   const OUT_SNIPPETS = [
     ['起', '\n### 【起】开篇切入\n- '],
@@ -266,9 +279,11 @@ window.InkStudio = (() => {
           ${C.when(ch.updated)}
           ${ch.bookId && !sel ? `<span class="owner">${esc(C.find(ch.bookId)?.title || '')}</span>` : ''}
           <div class="grow"></div>
-          ${C.btn('st_ch_outline', '细纲', 'List', 'link', ch.id)}
-          ${C.btn('st_new_scene', '加场景', 'Plus', 'link', ch.id)}
-          ${C.ib('actions', '更多操作', 'Ellipsis', ch.id)}
+          <div class="meta-ops">
+            ${C.btn('st_ch_outline', '细纲', 'List', 'link', ch.id)}
+            ${C.btn('st_new_scene', '加场景', 'Plus', 'link', ch.id)}
+            ${C.ib('actions', '更多操作', 'Ellipsis', ch.id)}
+          </div>
         </div>
         <button class="snippet" data-a="edit" data-id="${esc(ch.id)}">
           <b>${esc(ch.title || '未命名章节')}</b>
@@ -1717,14 +1732,14 @@ window.InkStudio = (() => {
 
   function renderUpdateCard(upd, isPhone) {
     const esc = C.esc;
-    const u = upd || { currentVersion: '1.4.1', repo: 'Jius99/InkDesk', autoCheck: true, checkedAt: 0, latestVersion: '', tagName: '', hasUpdate: false, updateAvailable: false, assets: [], error: '' };
+    const u = upd || { currentVersion: '1.4.2', repo: 'Jius99/InkDesk', autoCheck: true, checkedAt: 0, latestVersion: '', tagName: '', hasUpdate: false, updateAvailable: false, assets: [], error: '' };
     const statusText = updBusy ? '正在检查…' : u.updateAvailable ? ('有新版本 ' + (u.tagName || 'v' + u.latestVersion)) : u.latestVersion ? '已是最新版本' : '待检查';
     const checkedLabel = u.checkedAt ? C.when(u.checkedAt) : '尚未检查';
     const winAsset = (u.assets || []).find(a => a.target === 'windows');
     const apkAsset = (u.assets || []).find(a => a.target === 'android');
     const notesShort = u.notes ? (u.notes.length > 600 ? u.notes.slice(0, 600) + '…' : u.notes) : '';
     const actions = [];
-    actions.push(C.btn('st_upd_check', updBusy ? '检查中…' : '立即检查更新', 'RefreshCw', 'solid'));
+    actions.push(`<button type="button" class="solid ${updBusy ? 'is-busy' : ''}" data-a="st_upd_check" ${updBusy ? 'disabled' : ''}>${C.icon('RefreshCw')}${updBusy ? '检查中…' : '立即检查更新'}</button>`);
     actions.push(C.btn('st_upd_auto', u.autoCheck ? '自动检查：开' : '自动检查：关', 'CheckCircle2', 'soft', u.autoCheck ? '0' : '1'));
     if (!isPhone && u.updateAvailable && winAsset) actions.push(C.btn('st_upd_dl', '下载 Windows 新版', 'Download', 'soft', 'windows'));
     if (!isPhone && u.updateAvailable && apkAsset) actions.push(C.btn('st_upd_dl', '下载安卓 APK', 'Smartphone', 'soft', 'android'));
@@ -1747,8 +1762,12 @@ window.InkStudio = (() => {
   function renderGitHubSyncCard(gh, isPhone) {
     const esc = C.esc;
     const g = gh || { enabled: false, configured: false, repo: '', branch: 'main', filePath: 'inkdesk/library.json', hasToken: false, tokenMask: '', autoSync: false, syncing: false, lastSyncAt: 0, lastStatus: '', lastError: '', lastCommitSha: '', lastSummary: null, repoUrl: '' };
-    const busyNow = ghSyncBusy || g.syncing;
-    const statusText = busyNow ? '同步中…'
+    const runBusy = ghSyncBusy === 'run' || g.syncing;
+    const testBusy = ghSyncBusy === 'test';
+    const histBusy = ghSyncBusy === 'hist';
+    const anyBusy = runBusy || testBusy || histBusy;
+    const statusText = runBusy ? '正在同步…'
+      : testBusy ? '正在检测…'
       : g.lastStatus === 'error' ? '同步失败'
       : g.lastStatus === 'conflict' ? '已合并（含冲突副本）'
       : g.lastSyncAt && g.configured ? '已同步'
@@ -1763,10 +1782,10 @@ window.InkStudio = (() => {
     </div>` : '';
     const actions = [];
     if (g.configured) {
-      actions.push(C.btn('st_ghs_run', busyNow ? '同步中…' : '立即同步', 'RefreshCw', 'solid', 'sync'));
-      actions.push(C.btn('st_ghs_test', '测试连接', 'ShieldCheck', 'soft'));
+      actions.push(`<button type="button" class="solid ${runBusy ? 'is-busy' : ''}" data-a="st_ghs_run" data-id="sync" ${anyBusy ? 'disabled' : ''}>${C.icon('RefreshCw')}${runBusy ? '同步中…' : '立即同步'}</button>`);
+      actions.push(`<button type="button" class="soft ${testBusy ? 'is-busy' : ''}" data-a="st_ghs_test" ${anyBusy ? 'disabled' : ''}>${C.icon(testBusy ? 'RefreshCw' : 'ShieldCheck')}${testBusy ? '检测中…' : '测试连接'}</button>`);
       actions.push(C.btn('st_ghs_auto', g.autoSync ? '自动同步：开' : '自动同步：关', 'CheckCircle2', 'soft', g.autoSync ? '0' : '1'));
-      actions.push(C.btn('st_ghs_hist', '云端记录', 'History', 'plain'));
+      actions.push(`<button type="button" class="plain ${histBusy ? 'is-busy' : ''}" data-a="st_ghs_hist" ${anyBusy ? 'disabled' : ''}>${C.icon(histBusy ? 'RefreshCw' : 'History')}${histBusy ? '读取中…' : '云端记录'}</button>`);
       actions.push(C.btn('st_ghs_cfg_open', '修改配置', 'Settings2', 'plain'));
     } else {
       actions.push(C.btn('st_ghs_cfg_open', '配置私有仓库与 Token', 'Settings2', 'solid'));
@@ -2169,8 +2188,10 @@ window.InkStudio = (() => {
       // GitHub 自动更新
       case 'st_upd_check': {
         if (updBusy) return true;
-        updBusy = true; C.drawSync?.();
-        C.checkUpdate?.(true).finally(() => { updBusy = false; C.drawSync?.(); });
+        setUpdBusy(true); C.drawSync?.();
+        C.toast('正在检查 GitHub 最新版本…');
+        const p = Promise.resolve(C.checkUpdate?.(true));
+        if (!C.isPhone) p.finally(() => { setUpdBusy(false); C.drawSync?.(); });
         return true;
       }
       case 'st_upd_auto': {
@@ -2212,18 +2233,26 @@ window.InkStudio = (() => {
       }
       case 'st_ghs_test': {
         if (ghSyncBusy) return true;
-        ghSyncBusy = true; C.drawSync?.();
-        Promise.resolve(C.ghSyncTest?.()).finally(() => { ghSyncBusy = false; C.drawSync?.(); });
+        setGhSyncBusy('test'); C.drawSync?.();
+        C.toast('正在检测私有仓库连接…');
+        const p = Promise.resolve(C.ghSyncTest?.());
+        if (!C.isPhone) p.finally(() => { setGhSyncBusy(''); C.drawSync?.(); });
         return true;
       }
       case 'st_ghs_run': {
         if (ghSyncBusy) return true;
-        ghSyncBusy = true; C.drawSync?.();
-        Promise.resolve(C.ghSyncRun?.(d || 'sync', false)).finally(() => { ghSyncBusy = false; C.drawSync?.(); });
+        setGhSyncBusy('run'); C.drawSync?.();
+        C.toast('正在与 GitHub 私有仓库同步…');
+        const p = Promise.resolve(C.ghSyncRun?.(d || 'sync', false));
+        if (!C.isPhone) p.finally(() => { setGhSyncBusy(''); C.drawSync?.(); });
         return true;
       }
       case 'st_ghs_hist': {
-        C.ghSyncHistory?.(15);
+        if (ghSyncBusy) return true;
+        setGhSyncBusy('hist'); C.drawSync?.();
+        C.toast('正在读取云端提交历史…');
+        const p = Promise.resolve(C.ghSyncHistory?.(15));
+        if (!C.isPhone) p.finally(() => { setGhSyncBusy(''); C.drawSync?.(); });
         return true;
       }
       // 跨书共享世界观
@@ -2574,7 +2603,7 @@ window.InkStudio = (() => {
     worlds, activeWorld, isSharedRecord, worldName, scopedRecords,
     universeBanner, renderStoryTree, renderForeshadow, renderForeshadowList, renderRelGraph, renderCanvas,
     renderEditorOutline, openChapterOutlineModal, updateBanner, renderUpdateCard,
-    renderGitHubSyncCard, openGitHubSyncHistoryModal, setGhSyncBusy: v => { ghSyncBusy = !!v; },
+    renderGitHubSyncCard, openGitHubSyncHistoryModal, setGhSyncBusy, setUpdBusy,
     renderMarkdown, stripMarkdown,
     outlineChapterFor, chapterHasOutline, syncOutlineForEditor, flushOutlineSave,
     updateOutlineLiveWords, refreshOpenOutline,

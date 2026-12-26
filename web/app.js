@@ -366,11 +366,10 @@ function openEditor(r,opts={}){
   const roleMedia=r.type==='role'&&window.InkStudio?InkStudio.renderRoleMediaBar(r):'';
   const fsz=Number(ls.size)||18;
   const mdSeg=`<div class="seg md-seg" role="group" aria-label="Markdown 显示模式">${btn('mdmode','编辑','',''+(mdMode==='edit'?'on':''),'edit')}${btn('mdmode','分栏','','md-split-btn '+(mdMode==='split'?'on':''),'split')}${btn('mdmode','预览','',''+(mdMode==='preview'?'on':''),'preview')}</div>`;
+  const outBtn=outCh?`<button type="button" class="${outOpen?'soft':(hasOutData?'soft out-has-btn':'plain')} ed-out-btn" data-a="st_ed_outline">${icon('ScrollText')}<span>细纲</span>${hasOutData&&!outOpen?'<i class="out-dot" aria-label="已有细纲"></i>':''}</button>`:'';
   $('#app').innerHTML=`<div class="edit"><div class="editbar">
-  ${btn('back','返回','ChevronLeft','plain')}<span id="hint">${blank?'新建'+k[2]:'已保存到本机'}</span><div class="grow"></div>
-  ${mdSeg}
-  ${outCh?btn('st_ed_outline',hasOutData&&!outOpen?'细纲 · 有内容':'细纲','ScrollText',outOpen?'soft':(hasOutData?'soft out-has-btn':'plain')):''}
-  ${ib('textsize','调整字号','BookType')}${ib('exportOne','导出为文本','Download')}${btn('done','完成','Check','solid')}</div>
+  <div class="editbar-main">${btn('back','返回','ChevronLeft','plain')}<span id="hint">${blank?'新建'+k[2]:'已保存到本机'}</span><div class="grow"></div>${btn('done','完成','Check','solid')}</div>
+  <div class="editbar-tools">${mdSeg}${outBtn}<div class="grow ed-tools-gap"></div>${ib('textsize','调整字号','BookType')}${ib('exportOne','导出为文本','Download')}</div></div>
   <div class="edit-split ${splitOut?'has-outline':''}">
   <div class="paper ${mdMode==='split'?'wide-split':''}"><div class="row topfields"><span class="kind">${icon(k[1],16)}${k[2]}</span>
   ${ownerHtml}
@@ -525,7 +524,10 @@ function drawDevice(){
   showAgent();
   const s=state, waiting=s.until>Date.now(),paired=s.paired;
   const label=(v,t)=>`<div class="pair"><b>${t}</b><code>${esc(v)}</code></div>`;
-  const doLan=(a,t,cls='solid',i='')=>btn('lan',t,i,cls,a);
+  const doLan=(a,t,cls='solid',i='')=>{
+    const activeBusy=busy&&['sync','pair','confirm'].includes(a);
+    return `<button type="button" class="${cls}${activeBusy?' is-busy':''}" data-a="lan" data-id="${esc(a)}" ${activeBusy?'disabled':''}>${i?icon(i):''}${activeBusy?(a==='pair'?'申请中…':'同步中…'):t}</button>`;
+  };
   let panel='';
   if(isPhone){
     panel=`<p>${s.wifi?(s.vpn?'已连接局域网（检测到代理）':'已连接局域网 / 热点'):'请连接家庭 Wi-Fi 或开启手机热点，离线时仍可记录。'} · ${when(s.lastSync)}</p>`;
@@ -595,6 +597,7 @@ async function downloadUpdate(target='windows'){
   }catch(e){toast('下载失败：'+e.message)}
 }
 window.updateDone=upd=>{
+  window.InkStudio?.setUpdBusy(false);
   state={...state,update:upd};
   if(page==='sync')drawDevice();else if(!editing&&upd?.hasUpdate)render();
   if(upd?.error)toast(upd.error);
@@ -663,13 +666,13 @@ async function ghSyncHistory(limit=15){
   }catch(e){toast('读取提交历史失败：'+e.message)}
 }
 window.ghSyncTestDone=res=>{
-  window.InkStudio?.setGhSyncBusy(false);
+  window.InkStudio?.setGhSyncBusy('');
   if(page==='sync')drawDevice();
   if(res?.ok)toast(`私有仓库 ${res.repo} 连接正常（${res.remoteExists?`云端已有 ${res.remoteRecords} 条记录`:'云端空仓库，首次同步将自动初始化'}）`);
   else toast('连接检测失败：'+(res?.error||'未知错误'));
 };
 window.ghSyncDone=res=>{
-  window.InkStudio?.setGhSyncBusy(false);
+  window.InkStudio?.setGhSyncBusy('');
   const before=stamp;
   if(res?.status)state={...state,githubSync:res.status};
   try{refreshRows(JSON.parse(InkDeskBridge.load()))}catch(e){failed(e.message)}
@@ -679,13 +682,19 @@ window.ghSyncDone=res=>{
   if(page==='sync')drawDevice();else if(before!==stamp&&!editing)refreshList();
 };
 window.ghSyncHistoryDone=res=>{
+  window.InkStudio?.setGhSyncBusy('');
+  if(page==='sync')drawDevice();
   if(res?.ok)window.InkStudio?.openGitHubSyncHistoryModal(res);
   else toast('读取提交历史失败：'+(res?.error||'未知错误'));
 };
-function mobile(action='sync',host=''){
+function mobile(action='sync',host='',silent=false){
   if(busy)return;
   saveEdit();if(savingErr){toast('请先保存本机修改');return}
-  busy=true;lastTry=Date.now();drawDevice();InkDeskBridge.sync(action,host);
+  busy=true;lastTry=Date.now();drawDevice();
+  if(!silent&&page==='sync'){
+    toast(action==='pair'?'正在向电脑申请配对…':action==='confirm'?'正在核对配对码并同步…':action==='forget'?'正在解除配对…':action==='host'?'正在更新地址…':'正在连接电脑同步…');
+  }
+  InkDeskBridge.sync(action,host);
 }
 window.syncDone=s=>{
   busy=false;state=s;
@@ -712,7 +721,7 @@ async function poll(){
       if(InkDeskBridge.ghSyncState)current.githubSync=JSON.parse(InkDeskBridge.ghSyncState());
       const changed=JSON.stringify(current)!==JSON.stringify(state);
       state=current;
-      if(state.paired&&state.wifi&&Date.now()-lastTry>=20000&&!$('#ip:focus'))mobile();
+      if(state.paired&&state.wifi&&Date.now()-lastTry>=20000&&!$('#ip:focus'))mobile('sync','',true);
       else if(state.githubSync?.autoSync&&state.githubSync?.configured&&Date.now()-ghAutoLast>=60000&&!editing)ghSyncRun('sync',false);
       else if(changed&&page==='sync'&&!$('#ip:focus'))drawDevice();
     }else{
@@ -860,6 +869,15 @@ async function act(a,d){
     case 'importOK':if(imports){update(imports);imports=null;setBook('');go('idea');if(!savingErr)toast('已导入备份副本')}return;
   }
 }
+document.addEventListener('pointerdown',e=>{
+  const t=e.target.closest?.('button, .link-btn');
+  if(!t||t.disabled)return;
+  t.classList.add('is-pressed');
+  const clear=()=>t.classList.remove('is-pressed');
+  setTimeout(clear,220);
+  t.addEventListener('pointerup',clear,{once:true});
+  t.addEventListener('pointercancel',clear,{once:true});
+},{passive:true});
 document.addEventListener('click',e=>{
   const b=e.target.closest('[data-a]');
   if(b)act(b.dataset.a,b.dataset.id||'').catch(err=>toast('未能完成操作，'+err.message));
@@ -925,6 +943,7 @@ document.addEventListener('keydown',e=>{
 (async()=>{
   try{
     if(window.InkStudio)InkStudio.init({
+      isPhone,
       getItems:()=>items,getSelected:()=>selected,getPage:()=>page,getQuery:()=>query,getEditing:()=>editing,getState:()=>state,
       find,books,active,words,when,esc,icon,btn,ib,uuid,newRow,revise,update,
       pop,closePop,toast,openEditor,saveEdit,syncEditorOld:r=>{if(editing===r.id)editorOld=r},

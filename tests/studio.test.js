@@ -730,16 +730,49 @@ test('桌面端与手机端工坊 E2E 交互（共享世界观、卷章场景树
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(overflow <= 1, target + ' 手机端存在横向溢出 ' + overflow + 'px');
   }
-  // 手机端打开带细纲的章节正文：细纲须自动置顶于正文上方，避免软键盘遮挡，且零横向溢出
+  // 手机端卷章场景树几何检查：分卷标签不竖排、场景操作栏不越出卡片边框
   await page.evaluate(() => document.querySelector('.side [data-a="nav"][data-id="chapter"]')?.click());
+  await delay(100);
+  const treeGeo = await page.evaluate(() => {
+    const ch = document.querySelector('.tree-ch');
+    const tag = ch?.querySelector('.meta .tag');
+    const sc = ch?.querySelector('.tree-scene');
+    const ops = sc?.querySelector('.scene-ops');
+    return {
+      tagH: tag ? tag.getBoundingClientRect().height : 0,
+      chRight: ch ? ch.getBoundingClientRect().right : 0,
+      opsRight: ops ? ops.getBoundingClientRect().right : 0,
+    };
+  });
+  assert.ok(treeGeo.tagH > 0 && treeGeo.tagH <= 32, '手机端分卷标签不应竖排折行，高度=' + treeGeo.tagH);
+  assert.ok(treeGeo.opsRight <= treeGeo.chRight + 1, '手机端场景按钮不应越出章节卡片右边框');
+
+  // 手机端打开带细纲的章节正文：细纲置顶、正文左右留白 >= 16px、顶栏双行不挤爆不重叠、零横向溢出
   await page.locator('.tree-ch [data-a="edit"]', { hasText: '第一章 初遇' }).click();
   await page.locator('#edOutline .out-md-view', { hasText: '门铃连响三声' }).waitFor();
   const mobGeo = await page.evaluate(() => {
     const o = document.querySelector('#edOutline').getBoundingClientRect();
     const b = document.querySelector('#body').getBoundingClientRect();
-    return { oTop: o.top, oBottom: o.bottom, bTop: b.top, overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+    const t = document.querySelector('#title').getBoundingClientRect();
+    const hint = document.querySelector('#hint').getBoundingClientRect();
+    const mdBtns = [...document.querySelectorAll('.md-seg button')].filter(el => el.offsetParent !== null).map(el => el.getBoundingClientRect());
+    const mainRow = document.querySelector('.editbar-main').getBoundingClientRect();
+    const toolRow = document.querySelector('.editbar-tools').getBoundingClientRect();
+    return {
+      oTop: o.top, bTop: b.top,
+      bLeft: b.left, bRight: b.right, tLeft: t.left,
+      hintH: hint.height,
+      maxMdBtnH: Math.max(...mdBtns.map(r => r.height)),
+      twoRows: toolRow.top >= mainRow.bottom - 1,
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
   });
   assert.ok(mobGeo.oTop < mobGeo.bTop, '手机端细纲应置顶在正文上方');
+  assert.ok(mobGeo.bLeft >= 16 && mobGeo.bRight <= 344, `手机端正文应有舒适左右边距 (left=${mobGeo.bLeft}, right=${mobGeo.bRight})`);
+  assert.ok(mobGeo.tLeft >= 16, '手机端标题应有左侧留白');
+  assert.ok(mobGeo.twoRows, '手机端编辑顶栏应分为两行避免挤压');
+  assert.ok(mobGeo.hintH <= 26, '手机端保存状态不应多行竖排，高度=' + mobGeo.hintH);
+  assert.ok(mobGeo.maxMdBtnH <= 38, '手机端编辑/预览按钮不应竖排折行，高度=' + mobGeo.maxMdBtnH);
   assert.ok(mobGeo.overflow <= 1, '手机端分栏编辑器存在横向溢出 ' + mobGeo.overflow + 'px');
   // 手机端切换 Markdown 预览模式亦须零横向溢出
   await page.locator('.md-seg [data-a="mdmode"][data-id="preview"]').click();
