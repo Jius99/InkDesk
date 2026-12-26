@@ -1,7 +1,9 @@
 'use strict';
 
-// 扩展创作工坊 MCP 工具：跨书共享世界观、卷章场景树、伏笔追踪、人物关系图、无限故事画布。
+// 扩展创作工坊 MCP 工具：跨书共享世界观、卷章场景树、伏笔追踪、人物关系图、无限故事画布、章节细纲、角色配图与双版正文比对。
 // 所有写入均经过 ctx.commit，支持 expectedRev 乐观并发与 --read-only 只读隔离。
+
+const { compareTexts, buildMergedText } = require('./diff');
 
 const sharedTypes = new Set(['role', 'lore', 'event', 'relation', 'foreshadow', 'canvas']);
 const sceneStatuses = ['outline', 'draft', 'revised', 'final'];
@@ -1289,5 +1291,159 @@ module.exports = function registerStudio(add) {
     const next = ctx.edit(role, { meta: m });
     ctx.commit([next]);
     return roleImagesInfo(next, false);
+  });
+
+  // ── 9. 正文双版比对（默认左版 GPT / 右版 Gemini） ────────────────────────────
+  function getActiveRecord(ctx, recordId) {
+    const r = ctx.records.find(x => x.id === recordId && !x.deleted);
+    if (!r) throw Error('记录不存在或已在回收站');
+    return r;
+  }
+
+  function readCompareMeta(r) {
+    const c = r.meta && typeof r.meta === 'object' && r.meta.compare && typeof r.meta.compare === 'object'
+      ? r.meta.compare : {};
+    return {
+      leftLabel: typeof c.leftLabel === 'string' && c.leftLabel.trim() ? c.leftLabel.trim() : 'GPT 版',
+      rightLabel: typeof c.rightLabel === 'string' && c.rightLabel.trim() ? c.rightLabel.trim() : 'Gemini 版',
+      leftText: typeof c.leftText === 'string' ? c.leftText : '',
+      rightText: typeof c.rightText === 'string' ? c.rightText : '',
+      updated: Number.isFinite(c.updated) ? c.updated : 0,
+    };
+  }
+
+  read('compare_read', '读取指定记录（如章节/场景）保存的左右双版比对内容（默认左版 GPT、右版 Gemini），返回逐段差异高亮数据与统计；也可临时传入 leftText/rightText 直接比对。', {
+    id: id('记录 ID（章节、场景或任意正文记录）'),
+    includeText: bool('是否返回完整 leftText 与 rightText 原文，默认 true'),
+    onlyDiffs: bool('是否仅返回有差异的段落行，默认 false'),
+    leftText: str('可选，临时覆盖左侧文本用于即时比对（不写入书库）', 500000),
+    rightText: str('可选，临时覆盖右侧文本用于即时比对（不写入书库）', 500000),
+  }, ['id'], (a, ctx) => {
+    const r = getActiveRecord(ctx, a.id);
+    const saved = readCompareMeta(r);
+    const leftText = a.leftText !== undefined ? a.leftText : saved.leftText;
+    const rightText = a.rightText !== undefined ? a.rightText : saved.rightText;
+    const cmp = compareTexts(leftText, rightText);
+    const rows = a.onlyDiffs === true
+      ? cmp.rows.filter(row => row.type !== 'equal' && row.type !== 'blank')
+      : cmp.rows;
+    return {
+      id: r.id,
+      type: r.type,
+      title: r.title,
+      rev: r.rev,
+      hasCompare: !!(leftText || rightText),
+      leftLabel: saved.leftLabel,
+      rightLabel: saved.rightLabel,
+      updated: saved.updated,
+      separator: cmp.separator,
+      stats: cmp.stats,
+      rows,
+      ...(a.includeText !== false ? { leftText, rightText } : {}),
+    };
+  });
+
+  write('compare_save', '为指定记录（如章节/场景）写入或更新双版比对文本（默认左版「GPT 版」、右版「Gemini 版」），保存到 record.meta.compare 并支持跨端同步、只更新单侧与 expectedRev。', {
+    id: id('记录 ID（章节、场景或任意正文记录）'),
+    leftText: str('左侧版本正文（默认 GPT 版），不传则保留原值', 500000),
+    rightText: str('右侧版本正文（默认 Gemini 版），不传则保留原值', 500000),
+    leftLabel: str('左侧版本名称，默认「GPT 版」', 60),
+    rightLabel: str('右侧版本名称，默认「Gemini 版」', 60),
+    clear: bool('为 true 时清空该记录已保存的双版比对数据'),
+    ...expected,
+  }, ['id'], (a, ctx) => {
+    const r = getActiveRecord(ctx, a.id);
+    checkRev(r, a.expectedRev);
+    const m = { ...(r.meta || {}) };
+    if (a.clear === true) {
+      delete m.compare;
+      const next = ctx.edit(r, { meta: m });
+      ctx.commit([next]);
+      return { id: next.id, type: next.type, title: next.title, rev: next.rev, hasCompare: false, cleared: true };
+    }
+    if (a.leftText === undefined && a.rightText === undefined && a.leftLabel === undefined && a.rightLabel === undefined) {
+      throw Error('请至少提供 leftText、rightText、leftLabel、rightLabel 或 clear');
+    }
+    const prev = readCompareMeta(r);
+    const nextCmp = {
+      leftLabel: a.leftLabel !== undefined ? (a.leftLabel.trim() || 'GPT 版') : prev.leftLabel,
+      rightLabel: a.rightLabel !== undefined ? (a.rightLabel.trim() || 'Gemini 版') : prev.rightLabel,
+      leftText: a.leftText !== undefined ? a.leftText : prev.leftText,
+      rightText: a.rightText !== undefined ? a.rightText : prev.rightText,
+      updated: Date.now(),
+    };
+    m.compare = nextCmp;
+    if (JSON.stringify(m).length > 1900000) throw Error('双版比对文本过大，超出单条记录元数据上限');
+    const next = ctx.edit(r, { meta: m });
+    ctx.commit([next]);
+    const diffRes = compareTexts(nextCmp.leftText, nextCmp.rightText);
+    return {
+      id: next.id,
+      type: next.type,
+      title: next.title,
+      rev: next.rev,
+      hasCompare: !!(nextCmp.leftText || nextCmp.rightText),
+      leftLabel: nextCmp.leftLabel,
+      rightLabel: nextCmp.rightLabel,
+      updated: nextCmp.updated,
+      stats: diffRes.stats,
+    };
+  });
+
+  write('compare_apply', '将双版比对结果写入记录正文（支持全用左版 GPT、全用右版 Gemini，或按行逐段采纳合并），默认保留双版比对快照，支持 expectedRev。', {
+    id: id('记录 ID'),
+    choice: choice('采纳方式：left（全用左版）/ right（全用右版）/ merge（逐段合并）', ['left', 'right', 'merge']),
+    picks: {
+      type: 'array',
+      description: '逐段采纳规则（仅 choice="merge" 时生效），每项指定 compare_read 返回的行序号 index 与 choice（left/right/both/skip）',
+      minItems: 0,
+      maxItems: 5000,
+      items: {
+        type: 'object',
+        required: ['index', 'choice'],
+        properties: {
+          index: { type: 'integer', minimum: 0, maximum: 50000, description: '行序号 index' },
+          choice: choice('该段采纳方式', ['left', 'right', 'both', 'skip']),
+        },
+      },
+    },
+    fallback: choice('merge 模式下未指定 picks 的差异段默认采纳哪一侧，默认 left', ['left', 'right']),
+    keepCompare: bool('写入正文后是否保留双版比对数据，默认 true'),
+    ...expected,
+  }, ['id', 'choice'], (a, ctx) => {
+    const r = getActiveRecord(ctx, a.id);
+    checkRev(r, a.expectedRev);
+    const saved = readCompareMeta(r);
+    if (!saved.leftText && !saved.rightText) throw Error('该记录尚未保存双版比对内容');
+    let nextBody = '';
+    if (a.choice === 'left') {
+      if (!saved.leftText) throw Error('左侧版本为空，无法写入正文');
+      nextBody = saved.leftText;
+    } else if (a.choice === 'right') {
+      if (!saved.rightText) throw Error('右侧版本为空，无法写入正文');
+      nextBody = saved.rightText;
+    } else {
+      const cmp = compareTexts(saved.leftText, saved.rightText);
+      const pickMap = {};
+      for (const item of a.picks || []) pickMap[item.index] = item.choice;
+      nextBody = buildMergedText(cmp.rows, pickMap, a.fallback || 'left', cmp.separator);
+    }
+    const patch = { body: nextBody };
+    if (a.keepCompare === false) {
+      const m = { ...(r.meta || {}) };
+      delete m.compare;
+      patch.meta = m;
+    }
+    const next = ctx.edit(r, patch);
+    ctx.commit([next]);
+    return {
+      id: next.id,
+      type: next.type,
+      title: next.title,
+      rev: next.rev,
+      words: count(next.body),
+      appliedChoice: a.choice,
+      keptCompare: a.keepCompare !== false,
+    };
   });
 };

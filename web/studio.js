@@ -24,6 +24,19 @@ window.InkStudio = (() => {
   let ghSyncBusy = '';
   let ghBusyTimer = null;
   let pickingRoleId = '';
+  // 正文双版比对（左 GPT / 右 Gemini）状态
+  const cmpState = {
+    recId: '',
+    tab: 'diff', // 'diff' | 'edit' | 'merged'
+    onlyDiffs: false,
+    mobileLayout: 'split', // 'split' | 'unified'
+    picks: {},
+    fallback: 'left',
+    focusIdx: 0,
+    saveTimer: null,
+    dirtyRecId: '',
+    importOpen: false,
+  };
 
   function setUpdBusy(v) {
     updBusy = !!v;
@@ -1157,6 +1170,18 @@ window.InkStudio = (() => {
     });
 
     document.addEventListener('input', e => {
+      const cmpRec = e.target.dataset?.cmpRec;
+      if (cmpRec) {
+        if (e.target.id === 'cmpLeftText') {
+          const el = document.querySelector('#cmpLeftWc');
+          if (el) el.textContent = C.words(e.target.value).toLocaleString() + ' 字';
+        } else if (e.target.id === 'cmpRightText') {
+          const el = document.querySelector('#cmpRightWc');
+          if (el) el.textContent = C.words(e.target.value).toLocaleString() + ' 字';
+        }
+        scheduleCompareSave(cmpRec);
+        return;
+      }
       const chId = e.target.dataset?.outCh;
       if (!chId) return;
       const prefix = e.target.dataset.outPrefix || 'moOut';
@@ -1732,7 +1757,7 @@ window.InkStudio = (() => {
 
   function renderUpdateCard(upd, isPhone) {
     const esc = C.esc;
-    const u = upd || { currentVersion: '1.4.2', repo: 'Jius99/InkDesk', autoCheck: true, checkedAt: 0, latestVersion: '', tagName: '', hasUpdate: false, updateAvailable: false, assets: [], error: '' };
+    const u = upd || { currentVersion: '1.5.0', repo: 'Jius99/InkDesk', autoCheck: true, checkedAt: 0, latestVersion: '', tagName: '', hasUpdate: false, updateAvailable: false, assets: [], error: '' };
     const statusText = updBusy ? '正在检查…' : u.updateAvailable ? ('有新版本 ' + (u.tagName || 'v' + u.latestVersion)) : u.latestVersion ? '已是最新版本' : '待检查';
     const checkedLabel = u.checkedAt ? C.when(u.checkedAt) : '尚未检查';
     const winAsset = (u.assets || []).find(a => a.target === 'windows');
@@ -1836,6 +1861,582 @@ window.InkStudio = (() => {
       <p><small>仓库 <code>${esc(data?.repo || '')}</code> · 分支 <code>${esc(data?.branch || 'main')}</code> · 文件 <code>${esc(data?.filePath || '')}</code></small></p>
       <div class="ghs-commits">${rows}</div>
       <div class="row end" style="margin-top:14px">${C.btn('close', '关闭', 'Check', 'solid')}</div>`, 'wide-modal');
+  }
+
+  // ==================== 7.5 正文双版比对（左版 GPT / 右版 Gemini） ====================
+  const cmpZhSeg = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter('zh-CN', { granularity: 'word' })
+    : null;
+
+  function cmpTokenize(str) {
+    const s = String(str || '');
+    if (!s) return [];
+    let tokens;
+    if (cmpZhSeg) {
+      tokens = [];
+      for (const part of cmpZhSeg.segment(s)) tokens.push(part.segment);
+    } else {
+      tokens = Array.from(s);
+    }
+    if (tokens.length > 900) {
+      const clauses = s.match(/[^，。！？；：、\n]+[，。！？；：、\n]*/g);
+      if (clauses && clauses.length <= 900) return clauses;
+      const step = Math.ceil(tokens.length / 600);
+      const chunked = [];
+      for (let i = 0; i < tokens.length; i += step) chunked.push(tokens.slice(i, i + step).join(''));
+      return chunked;
+    }
+    return tokens;
+  }
+
+  function cmpLcsDiff(a, b, eqFn = (x, y) => x === y) {
+    let start = 0, endA = a.length, endB = b.length;
+    while (start < endA && start < endB && eqFn(a[start], b[start])) start++;
+    while (endA > start && endB > start && eqFn(a[endA - 1], b[endB - 1])) { endA--; endB--; }
+    const out = [];
+    if (start > 0) out.push({ op: 'eq', a: a.slice(0, start), b: b.slice(0, start) });
+    const midA = a.slice(start, endA), midB = b.slice(start, endB);
+    const n = midA.length, m = midB.length;
+    if (n === 0 && m > 0) out.push({ op: 'ins', a: [], b: midB });
+    else if (m === 0 && n > 0) out.push({ op: 'del', a: midA, b: [] });
+    else if (n > 0 && m > 0) {
+      if (n * m > 450000) {
+        out.push({ op: 'del', a: midA, b: [] });
+        out.push({ op: 'ins', a: [], b: midB });
+      } else {
+        const cols = m + 1;
+        const dp = new Int32Array((n + 1) * cols);
+        for (let i = n - 1; i >= 0; i--) {
+          const rowOff = i * cols, nextOff = (i + 1) * cols;
+          for (let j = m - 1; j >= 0; j--) {
+            if (eqFn(midA[i], midB[j])) dp[rowOff + j] = dp[nextOff + j + 1] + 1;
+            else {
+              const down = dp[nextOff + j], right = dp[rowOff + j + 1];
+              dp[rowOff + j] = down >= right ? down : right;
+            }
+          }
+        }
+        let i = 0, j = 0;
+        const pushOp = (op, itemA, itemB) => {
+          const last = out[out.length - 1];
+          if (last && last.op === op) {
+            if (itemA !== undefined) last.a.push(itemA);
+            if (itemB !== undefined) last.b.push(itemB);
+          } else {
+            out.push({ op, a: itemA !== undefined ? [itemA] : [], b: itemB !== undefined ? [itemB] : [] });
+          }
+        };
+        while (i < n && j < m) {
+          if (eqFn(midA[i], midB[j])) { pushOp('eq', midA[i], midB[j]); i++; j++; }
+          else if (dp[(i + 1) * cols + j] >= dp[i * cols + j + 1]) { pushOp('del', midA[i], undefined); i++; }
+          else { pushOp('ins', undefined, midB[j]); j++; }
+        }
+        while (i < n) { pushOp('del', midA[i], undefined); i++; }
+        while (j < m) { pushOp('ins', undefined, midB[j]); j++; }
+      }
+    }
+    if (endA < a.length) {
+      const tailA = a.slice(endA), tailB = b.slice(endB);
+      const last = out[out.length - 1];
+      if (last && last.op === 'eq') { last.a.push(...tailA); last.b.push(...tailB); }
+      else out.push({ op: 'eq', a: tailA, b: tailB });
+    }
+    return out;
+  }
+
+  function cmpCleanupSegments(segs) {
+    const merged = [];
+    for (const s of segs) {
+      if (!s.text) continue;
+      const prev = merged[merged.length - 1];
+      if (prev && prev.op === s.op) prev.text += s.text;
+      else merged.push({ op: s.op, text: s.text });
+    }
+    const out = [];
+    for (let i = 0; i < merged.length; i++) {
+      const cur = merged[i];
+      if (cur.op === 'eq' && Array.from(cur.text).length <= 1 && i > 0 && i < merged.length - 1) {
+        const prev = out[out.length - 1], next = merged[i + 1];
+        if (prev && prev.op !== 'eq' && next && next.op !== 'eq') {
+          out.push({ op: 'del', text: cur.text });
+          out.push({ op: 'ins', text: cur.text });
+          continue;
+        }
+      }
+      out.push(cur);
+    }
+    const final = [];
+    let delBuf = '', insBuf = '';
+    const flushChg = () => {
+      if (delBuf) final.push({ op: 'del', text: delBuf });
+      if (insBuf) final.push({ op: 'ins', text: insBuf });
+      delBuf = ''; insBuf = '';
+    };
+    for (const s of out) {
+      if (s.op === 'eq') {
+        flushChg();
+        const prev = final[final.length - 1];
+        if (prev && prev.op === 'eq') prev.text += s.text;
+        else final.push({ op: 'eq', text: s.text });
+      } else if (s.op === 'del') delBuf += s.text;
+      else insBuf += s.text;
+    }
+    flushChg();
+    return final;
+  }
+
+  function cmpDiffInline(leftStr, rightStr) {
+    const raw = cmpLcsDiff(cmpTokenize(leftStr), cmpTokenize(rightStr));
+    const segs = [];
+    for (const h of raw) {
+      if (h.op === 'eq') segs.push({ op: 'eq', text: h.a.join('') });
+      else if (h.op === 'del') segs.push({ op: 'del', text: h.a.join('') });
+      else segs.push({ op: 'ins', text: h.b.join('') });
+    }
+    return cmpCleanupSegments(segs);
+  }
+
+  function cmpSimilarity(a, b) {
+    const sa = String(a || '').trim(), sb = String(b || '').trim();
+    if (!sa && !sb) return 1;
+    if (!sa || !sb) return 0;
+    if (sa === sb) return 1;
+    const toBg = s => {
+      const ch = Array.from(s.replace(/\s+/g, '')), set = new Set();
+      if (ch.length === 1) { set.add(ch[0]); return set; }
+      for (let i = 0; i < ch.length - 1; i++) set.add(ch[i] + ch[i + 1]);
+      return set;
+    };
+    const ba = toBg(sa), bb = toBg(sb);
+    let inter = 0;
+    for (const g of ba) if (bb.has(g)) inter++;
+    return (2 * inter) / (ba.size + bb.size || 1);
+  }
+
+  function compareTexts(leftText, rightText) {
+    const norm = s => String(s || '').replace(/\r\n?/g, '\n');
+    const lNorm = norm(leftText), rNorm = norm(rightText);
+    const leftParas = lNorm ? lNorm.split('\n') : [];
+    const rightParas = rNorm ? rNorm.split('\n') : [];
+    const rawBlocks = cmpLcsDiff(leftParas, rightParas, (x, y) => x.trim() === y.trim());
+    const rows = [];
+    let idx = 0, diffSeq = 0, equalCount = 0, changedCount = 0, leftOnlyCount = 0, rightOnlyCount = 0;
+    for (let bi = 0; bi < rawBlocks.length; bi++) {
+      const blk = rawBlocks[bi];
+      if (blk.op === 'eq') {
+        for (let k = 0; k < blk.a.length; k++) {
+          const l = blk.a[k], r = blk.b[k];
+          if (!l.trim() && !r.trim()) { rows.push({ index: idx++, type: 'blank', left: '', right: '', diffIndex: 0 }); continue; }
+          equalCount++;
+          rows.push({ index: idx++, type: 'equal', left: l, right: r, diffIndex: 0 });
+        }
+        continue;
+      }
+      let delList = [], insList = [];
+      if (blk.op === 'del') {
+        delList = blk.a.filter(s => s.trim() !== '');
+        if (bi + 1 < rawBlocks.length && rawBlocks[bi + 1].op === 'ins') {
+          insList = rawBlocks[bi + 1].b.filter(s => s.trim() !== '');
+          bi++;
+        }
+      } else if (blk.op === 'ins') {
+        insList = blk.b.filter(s => s.trim() !== '');
+      }
+      let li = 0, ri = 0;
+      while (li < delList.length || ri < insList.length) {
+        if (li < delList.length && ri < insList.length) {
+          const lStr = delList[li], rStr = insList[ri];
+          const simCur = cmpSimilarity(lStr, rStr);
+          const simNextR = ri + 1 < insList.length ? cmpSimilarity(lStr, insList[ri + 1]) : 0;
+          const simNextL = li + 1 < delList.length ? cmpSimilarity(delList[li + 1], rStr) : 0;
+          if (simCur < 0.14 && simNextR >= 0.32 && simNextR > simCur + 0.18) {
+            rightOnlyCount++;
+            rows.push({ index: idx++, type: 'right_only', left: '', right: rStr, diffIndex: ++diffSeq, segments: [{ op: 'ins', text: rStr }] });
+            ri++;
+          } else if (simCur < 0.14 && simNextL >= 0.32 && simNextL > simCur + 0.18) {
+            leftOnlyCount++;
+            rows.push({ index: idx++, type: 'left_only', left: lStr, right: '', diffIndex: ++diffSeq, segments: [{ op: 'del', text: lStr }] });
+            li++;
+          } else {
+            changedCount++;
+            rows.push({ index: idx++, type: 'changed', left: lStr, right: rStr, diffIndex: ++diffSeq, similarity: Math.round(simCur * 100), segments: cmpDiffInline(lStr, rStr) });
+            li++; ri++;
+          }
+        } else if (li < delList.length) {
+          const lStr = delList[li++];
+          leftOnlyCount++;
+          rows.push({ index: idx++, type: 'left_only', left: lStr, right: '', diffIndex: ++diffSeq, segments: [{ op: 'del', text: lStr }] });
+        } else {
+          const rStr = insList[ri++];
+          rightOnlyCount++;
+          rows.push({ index: idx++, type: 'right_only', left: '', right: rStr, diffIndex: ++diffSeq, segments: [{ op: 'ins', text: rStr }] });
+        }
+      }
+    }
+    const separator = (/\n[ \t]*\n/.test(lNorm) || /\n[ \t]*\n/.test(rNorm)) ? '\n\n' : '\n';
+    return {
+      rows,
+      separator,
+      stats: {
+        leftWords: C ? C.words(lNorm) : lNorm.replace(/\s/g, '').length,
+        rightWords: C ? C.words(rNorm) : rNorm.replace(/\s/g, '').length,
+        equal: equalCount,
+        changed: changedCount,
+        leftOnly: leftOnlyCount,
+        rightOnly: rightOnlyCount,
+        totalDiffs: changedCount + leftOnlyCount + rightOnlyCount,
+        similarity: Math.round(cmpSimilarity(lNorm, rNorm) * 100),
+      },
+    };
+  }
+
+  function cmpBuildMerged(rows, picks, fallback, separator) {
+    const sep = separator || (rows.some(r => r.type === 'blank') ? '\n\n' : '\n');
+    const paras = [];
+    for (const row of rows) {
+      if (row.type === 'blank') continue;
+      if (row.type === 'equal') { paras.push(row.left); continue; }
+      const p = picks[row.index] || picks[String(row.index)] || fallback;
+      if (p === 'skip') continue;
+      if (p === 'left') { if (row.left) paras.push(row.left); }
+      else if (p === 'right') { if (row.right) paras.push(row.right); }
+      else if (p === 'both') { if (row.left) paras.push(row.left); if (row.right) paras.push(row.right); }
+    }
+    return paras.join(sep);
+  }
+
+  function readCompareMeta(r) {
+    const c = r?.meta?.compare && typeof r.meta.compare === 'object' ? r.meta.compare : {};
+    return {
+      leftLabel: typeof c.leftLabel === 'string' && c.leftLabel.trim() ? c.leftLabel.trim() : 'GPT 版',
+      rightLabel: typeof c.rightLabel === 'string' && c.rightLabel.trim() ? c.rightLabel.trim() : 'Gemini 版',
+      leftText: typeof c.leftText === 'string' ? c.leftText : '',
+      rightText: typeof c.rightText === 'string' ? c.rightText : '',
+      updated: Number.isFinite(c.updated) ? c.updated : 0,
+    };
+  }
+
+  function hasCompareData(r) {
+    const c = r?.meta?.compare;
+    return !!(c && typeof c === 'object' && (String(c.leftText || '').trim() || String(c.rightText || '').trim()));
+  }
+
+  function syncCompareButton(recId) {
+    const r = recId ? C.find(recId) : null;
+    const el = document.querySelector('.ed-cmp-btn');
+    if (!el || !r) return;
+    const has = hasCompareData(r);
+    el.className = (has ? 'soft out-has-btn' : 'plain') + ' ed-out-btn ed-cmp-btn';
+    el.innerHTML = `${C.icon('Columns2')}<span>比对</span>${has ? '<i class="out-dot" aria-label="已有比对内容"></i>' : ''}`;
+  }
+
+  function setCompareSaveHint(text) {
+    const el = document.querySelector('#cmpSaveHint');
+    if (el) el.textContent = text;
+  }
+
+  function scheduleCompareSave(recId) {
+    cmpState.dirtyRecId = recId;
+    setCompareSaveHint('正在保存…');
+    clearTimeout(cmpState.saveTimer);
+    cmpState.saveTimer = setTimeout(() => flushCompareSave(recId), 380);
+  }
+
+  function saveCompareFields(recId, nextCmp) {
+    if (C.getEditing?.() === recId) C.saveEdit?.();
+    const r = C.find(recId);
+    if (!r) return null;
+    const nextMeta = { ...(r.meta || {}) };
+    if (nextCmp) nextMeta.compare = nextCmp;
+    else delete nextMeta.compare;
+    if (JSON.stringify(nextMeta).length > 1900000) {
+      C.toast('双版比对文本过大，超出单条记录上限');
+      return null;
+    }
+    const updated = C.revise(r, { meta: nextMeta });
+    C.update([updated]);
+    if (C.syncEditorOld) C.syncEditorOld(updated);
+    syncCompareButton(recId);
+    return updated;
+  }
+
+  function flushCompareSave(forceRecId = '') {
+    clearTimeout(cmpState.saveTimer);
+    cmpState.saveTimer = null;
+    const recId = forceRecId || cmpState.dirtyRecId || '';
+    cmpState.dirtyRecId = '';
+    if (!recId) return false;
+    const lTa = document.querySelector('#cmpLeftText');
+    const rTa = document.querySelector('#cmpRightText');
+    if (!lTa && !rTa) return false;
+    const r = C.find(recId);
+    if (!r) return false;
+    const prev = readCompareMeta(r);
+    const lLbl = (document.querySelector('#cmpLeftLabel')?.value || '').trim() || 'GPT 版';
+    const rLbl = (document.querySelector('#cmpRightLabel')?.value || '').trim() || 'Gemini 版';
+    const lTxt = lTa ? lTa.value : prev.leftText;
+    const rTxt = rTa ? rTa.value : prev.rightText;
+    if (prev.leftLabel === lLbl && prev.rightLabel === rLbl && prev.leftText === lTxt && prev.rightText === rTxt) {
+      setCompareSaveHint('已自动保存');
+      return false;
+    }
+    const ok = saveCompareFields(recId, { leftLabel: lLbl, rightLabel: rLbl, leftText: lTxt, rightText: rTxt, updated: Date.now() });
+    if (ok) setCompareSaveHint('已自动保存');
+    return !!ok;
+  }
+
+  function renderSegSide(segments, side) {
+    const esc = C.esc;
+    return (segments || []).map(s => {
+      if (s.op === 'eq') return esc(s.text);
+      if (side === 'left' && s.op === 'del') return `<del class="diff-del">${esc(s.text)}</del>`;
+      if (side === 'right' && s.op === 'ins') return `<ins class="diff-ins">${esc(s.text)}</ins>`;
+      return '';
+    }).join('');
+  }
+
+  function renderSegUnified(segments) {
+    const esc = C.esc;
+    return (segments || []).map(s => {
+      if (s.op === 'eq') return esc(s.text);
+      if (s.op === 'del') return `<del class="diff-del">${esc(s.text)}</del>`;
+      return `<ins class="diff-ins">${esc(s.text)}</ins>`;
+    }).join('');
+  }
+
+  function effectivePick(row) {
+    return cmpState.picks[row.index] || cmpState.fallback;
+  }
+
+  function renderRowPicks(row, data) {
+    const esc = C.esc;
+    const cur = effectivePick(row);
+    const mk = (choiceKey, label) => `<button type="button" class="cmp-pick-btn ${cur === choiceKey ? 'on' : ''}" data-a="st_cmp_pick" data-id="${row.index}|${choiceKey}">${label}</button>`;
+    if (row.type === 'changed') {
+      return `${mk('left', '用左版')}${mk('right', '用右版')}${mk('both', '双留')}`;
+    }
+    if (row.type === 'left_only') {
+      return `${mk('left', '保留左版')}${mk('skip', '舍弃')}`;
+    }
+    return `${mk('right', '采纳右版')}${mk('skip', '舍弃')}`;
+  }
+
+  function openCompareModal(recId, opts = {}) {
+    flushCompareSave();
+    if (!C.find(recId) && C.getEditing?.() === recId) C.saveEdit?.(true);
+    else if (C.getEditing?.() === recId) C.saveEdit?.();
+    const r = C.find(recId);
+    if (!r) return;
+    const data = readCompareMeta(r);
+    const freshRecord = cmpState.recId !== r.id;
+    if (freshRecord) {
+      cmpState.recId = r.id;
+      cmpState.picks = {};
+      cmpState.onlyDiffs = false;
+      cmpState.focusIdx = 0;
+      cmpState.fallback = 'left';
+      cmpState.importOpen = false;
+      cmpState.tab = (data.leftText.trim() && data.rightText.trim()) ? 'diff' : 'edit';
+    } else if (opts.fromOpen) {
+      cmpState.importOpen = false;
+      cmpState.tab = (data.leftText.trim() && data.rightText.trim()) ? 'diff' : 'edit';
+    }
+    if (opts.tab) cmpState.tab = opts.tab;
+
+    const esc = C.esc;
+    const cmp = compareTexts(data.leftText, data.rightText);
+    const st = cmp.stats;
+    const hasAny = !!(data.leftText.trim() || data.rightText.trim());
+    const tabBtn = (k, label) => `<button type="button" class="${cmpState.tab === k ? 'on' : ''}" data-a="st_cmp_tab" data-id="${k}">${label}</button>`;
+
+    let mainHtml = '';
+    if (cmpState.tab === 'edit') {
+      const importList = C.getItems()
+        .filter(x => !x.deleted && ['chapter', 'scene', 'idea', 'role', 'lore', 'event'].includes(x.type) && x.body.trim())
+        .sort((a, b) => b.updated - a.updated)
+        .slice(0, 60);
+      const importBar = cmpState.importOpen ? `<div class="cmp-import-bar row wrap">
+        <select id="cmpImportRec" aria-label="选择要导入的记录">
+          ${importList.length
+            ? importList.map(x => `<option value="${esc(x.id)}">[${esc(C.kinds[x.type]?.[2] || x.type)}] ${esc(x.title || x.body.slice(0, 22) || '未命名')} (${C.words(x.body)}字)</option>`).join('')
+            : '<option value="">当前书库暂无带正文的记录</option>'}
+        </select>
+        ${C.btn('st_cmp_import', '填入左版', 'ArrowLeft', 'soft', 'left')}
+        ${C.btn('st_cmp_import', '填入右版', 'ArrowRight', 'soft', 'right')}
+      </div>` : '';
+
+      mainHtml = `<div class="cmp-edit-wrap">
+        <div class="row between wrap cmp-edit-bar">
+          <div class="row wrap" style="gap:6px">
+            ${C.btn('st_cmp_swap', '交换左右', 'RefreshCw', 'soft')}
+            ${C.btn('st_cmp_import_toggle', cmpState.importOpen ? '收起导入' : '从章节/副本导入', 'FolderOpen', 'soft')}
+            ${hasAny ? C.btn('st_cmp_clear', '清空两版', 'Trash2', 'plain') : ''}
+          </div>
+          ${C.btn('st_cmp_tab', '开始比对差异', 'Columns2', 'solid', 'diff')}
+        </div>
+        ${importBar}
+        <div class="cmp-inputs">
+          <section class="cmp-pane cmp-pane-left">
+            <div class="cmp-pane-head">
+              <span class="cmp-dot-l"></span>
+              <input id="cmpLeftLabel" class="cmp-label-in" maxlength="60" data-cmp-rec="${esc(r.id)}" aria-label="左侧版本名称" value="${esc(data.leftLabel)}">
+              <small id="cmpLeftWc" class="cmp-wc">${st.leftWords.toLocaleString()} 字</small>
+              ${C.btn('st_cmp_load_cur', '载入当前正文', 'FileText', 'link', 'left')}
+            </div>
+            <textarea id="cmpLeftText" class="cmp-area" data-cmp-rec="${esc(r.id)}" spellcheck="false" placeholder="在此粘贴左侧版本正文（默认 GPT 写的版本）…">${esc(data.leftText)}</textarea>
+          </section>
+          <section class="cmp-pane cmp-pane-right">
+            <div class="cmp-pane-head">
+              <span class="cmp-dot-r"></span>
+              <input id="cmpRightLabel" class="cmp-label-in" maxlength="60" data-cmp-rec="${esc(r.id)}" aria-label="右侧版本名称" value="${esc(data.rightLabel)}">
+              <small id="cmpRightWc" class="cmp-wc">${st.rightWords.toLocaleString()} 字</small>
+              ${C.btn('st_cmp_load_cur', '载入当前正文', 'FileText', 'link', 'right')}
+            </div>
+            <textarea id="cmpRightText" class="cmp-area" data-cmp-rec="${esc(r.id)}" spellcheck="false" placeholder="在此粘贴右侧版本正文（默认 Gemini 写的版本）…">${esc(data.rightText)}</textarea>
+          </section>
+        </div>
+      </div>`;
+    } else if (cmpState.tab === 'merged') {
+      const mergedText = cmpBuildMerged(cmp.rows, cmpState.picks, cmpState.fallback, cmp.separator);
+      mainHtml = `<div class="cmp-merged-wrap">
+        <div class="row between wrap cmp-merged-bar">
+          <small>已按你在比对页逐段点选的采纳规则合成（共 <strong>${C.words(mergedText).toLocaleString()}</strong> 字）</small>
+          ${C.btn('st_cmp_tab', '返回逐段微调', 'Columns2', 'soft', 'diff')}
+        </div>
+        <div class="cmp-merged-box md-view">${mergedText.trim() ? renderMarkdown(mergedText) : '<div class="md-empty">当前合并结果为空，请先在「填入两版」或「并排比对」中选择保留内容。</div>'}</div>
+      </div>`;
+    } else {
+      const diffRows = cmp.rows.filter(row => row.type !== 'equal' && row.type !== 'blank');
+      const visibleRows = cmp.rows.filter(row => row.type !== 'blank' && (!cmpState.onlyDiffs || row.type !== 'equal'));
+      if (cmpState.focusIdx > diffRows.length) cmpState.focusIdx = diffRows.length;
+      const focusLabel = diffRows.length ? `${cmpState.focusIdx || 1} / ${diffRows.length}` : '0 / 0';
+      const layoutCls = cmpState.mobileLayout === 'unified' ? 'is-unified' : 'is-split';
+
+      let bodyHtml = '';
+      if (!hasAny) {
+        bodyHtml = `<div class="cmp-empty">
+          <p>还没有填入左右两版正文。左边放 <strong>GPT</strong> 写的版本，右边放 <strong>Gemini</strong> 写的版本，系统会自动标出所有不同的词句。</p>
+          ${C.btn('st_cmp_tab', '立即填入两版正文', 'Pencil', 'solid', 'edit')}
+        </div>`;
+      } else if (st.totalDiffs === 0 && cmpState.onlyDiffs) {
+        bodyHtml = `<div class="cmp-same-box">${C.icon('CheckCircle2', 20)}<span>左右两版正文完全一致，没有任何差异。</span></div>`;
+      } else {
+        const sameNote = st.totalDiffs === 0
+          ? `<div class="cmp-same-box">${C.icon('CheckCircle2', 18)}<span>左右两版正文完全一致，没有任何差异。</span></div>` : '';
+
+        if (cmpState.mobileLayout === 'unified') {
+          const rowsHtml = visibleRows.map(row => {
+            if (row.type === 'equal') {
+              return `<div class="cmp-u-row cmp-row-equal"><div class="cmp-u-text">${esc(row.left)}</div></div>`;
+            }
+            const tag = row.type === 'changed' ? `差异 #${row.diffIndex} · 改写` : row.type === 'left_only' ? `差异 #${row.diffIndex} · 仅${esc(data.leftLabel)}` : `差异 #${row.diffIndex} · 仅${esc(data.rightLabel)}`;
+            const isFocus = cmpState.focusIdx === row.diffIndex;
+            return `<div class="cmp-u-row cmp-row-${row.type} ${isFocus ? 'is-focus' : ''}" data-diff-seq="${row.diffIndex}">
+              <div class="cmp-row-bar">
+                <span class="cmp-diff-tag">${tag}</span>
+                <div class="cmp-picks">${renderRowPicks(row, data)}</div>
+              </div>
+              <div class="cmp-u-text">${renderSegUnified(row.segments)}</div>
+            </div>`;
+          }).join('');
+          bodyHtml = `${sameNote}<div class="cmp-unified">${rowsHtml}</div>`;
+        } else {
+          const rowsHtml = visibleRows.map(row => {
+            if (row.type === 'equal') {
+              return `<div class="cmp-row cmp-row-equal">
+                <div class="cmp-cell cmp-cell-eq">${esc(row.left)}</div>
+                <div class="cmp-cell cmp-cell-eq">${esc(row.right)}</div>
+              </div>`;
+            }
+            const curPick = effectivePick(row);
+            const leftChosen = curPick === 'left' || curPick === 'both';
+            const rightChosen = curPick === 'right' || curPick === 'both';
+            const tag = row.type === 'changed'
+              ? `差异 #${row.diffIndex} · 改写（相似度 ${row.similarity}%）`
+              : row.type === 'left_only'
+                ? `差异 #${row.diffIndex} · 仅左版有`
+                : `差异 #${row.diffIndex} · 仅右版有`;
+            const isFocus = cmpState.focusIdx === row.diffIndex;
+            const leftHtml = row.type === 'right_only'
+              ? '<span class="cmp-empty-slot">（左版无此段）</span>'
+              : renderSegSide(row.segments, 'left');
+            const rightHtml = row.type === 'left_only'
+              ? '<span class="cmp-empty-slot">（右版无此段）</span>'
+              : renderSegSide(row.segments, 'right');
+            return `<div class="cmp-diff-block cmp-row-${row.type} ${isFocus ? 'is-focus' : ''}" data-diff-seq="${row.diffIndex}">
+              <div class="cmp-row-bar">
+                <span class="cmp-diff-tag">${tag}</span>
+                <div class="cmp-picks">${renderRowPicks(row, data)}</div>
+              </div>
+              <div class="cmp-row">
+                <div class="cmp-cell cmp-cell-l ${row.type === 'right_only' ? 'cmp-cell-empty' : ''} ${leftChosen && row.left ? 'is-chosen' : ''} ${curPick === 'skip' ? 'is-skipped' : ''}">${leftHtml}</div>
+                <div class="cmp-cell cmp-cell-r ${row.type === 'left_only' ? 'cmp-cell-empty' : ''} ${rightChosen && row.right ? 'is-chosen' : ''} ${curPick === 'skip' ? 'is-skipped' : ''}">${rightHtml}</div>
+              </div>
+            </div>`;
+          }).join('');
+          bodyHtml = `${sameNote}<div class="cmp-grid">
+            <div class="cmp-col-heads">
+              <div class="cmp-col-head cmp-head-l"><span class="cmp-dot-l"></span><strong>${esc(data.leftLabel)}</strong><small>${st.leftWords.toLocaleString()} 字</small></div>
+              <div class="cmp-col-head cmp-head-r"><span class="cmp-dot-r"></span><strong>${esc(data.rightLabel)}</strong><small>${st.rightWords.toLocaleString()} 字</small></div>
+            </div>
+            <div class="cmp-rows">${rowsHtml}</div>
+          </div>`;
+        }
+      }
+
+      mainHtml = `<div class="cmp-diff-wrap ${layoutCls}">
+        <div class="cmp-toolbar row between wrap">
+          <div class="row wrap cmp-tb-grp">
+            <button type="button" class="${cmpState.onlyDiffs ? 'solid' : 'soft'} cmp-sm-btn" data-a="st_cmp_only">${cmpState.onlyDiffs ? '仅看差异：开' : '只看差异'}</button>
+            <div class="cmp-nav-grp">
+              <button type="button" class="soft cmp-sm-btn" data-a="st_cmp_nav" data-id="prev" ${diffRows.length ? '' : 'disabled'}>上一处</button>
+              <span class="cmp-nav-cnt">${focusLabel}</span>
+              <button type="button" class="soft cmp-sm-btn" data-a="st_cmp_nav" data-id="next" ${diffRows.length ? '' : 'disabled'}>下一处</button>
+            </div>
+            <button type="button" class="soft cmp-sm-btn cmp-layout-btn" data-a="st_cmp_layout">${cmpState.mobileLayout === 'unified' ? '切换左右并排' : '切换上下整合'}</button>
+          </div>
+          <div class="row wrap cmp-tb-grp">
+            <button type="button" class="plain cmp-sm-btn" data-a="st_cmp_pick_all" data-id="left">全选左版</button>
+            <button type="button" class="plain cmp-sm-btn" data-a="st_cmp_pick_all" data-id="right">全选右版</button>
+          </div>
+        </div>
+        <div class="cmp-legend">
+          <span><del class="diff-del">红底标记</del> 左版（${esc(data.leftLabel)}）不同/删去内容</span>
+          <span><ins class="diff-ins">绿底标记</ins> 右版（${esc(data.rightLabel)}）不同/新增内容</span>
+        </div>
+        <div class="cmp-scroll" id="cmpScroll">${bodyHtml}</div>
+      </div>`;
+    }
+
+    const statsHtml = `<div class="cmp-stats">
+      <span class="cmp-pill cmp-pill-l">左 · ${esc(data.leftLabel)} ${st.leftWords}字</span>
+      <span class="cmp-pill cmp-pill-r">右 · ${esc(data.rightLabel)} ${st.rightWords}字</span>
+      <span class="cmp-pill cmp-pill-chg">差异 ${st.totalDiffs} 处${st.changed ? `（改写 ${st.changed}）` : ''}</span>
+      ${st.leftOnly ? `<span class="cmp-pill cmp-pill-del">仅左 ${st.leftOnly}</span>` : ''}
+      ${st.rightOnly ? `<span class="cmp-pill cmp-pill-ins">仅右 ${st.rightOnly}</span>` : ''}
+      ${hasAny ? `<span class="cmp-pill">相似度 ${st.similarity}%</span>` : ''}
+    </div>`;
+
+    C.pop('正文双版比对 · ' + esc(r.title || C.kinds[r.type]?.[2] || '未命名'), `
+      <div class="cmp-top row between wrap">
+        <div class="seg cmp-tabs">${tabBtn('diff', '并排比对')}${tabBtn('edit', '填入两版')}${tabBtn('merged', '合并预览')}</div>
+        <small id="cmpSaveHint" class="out-save-hint">${cmpState.tab === 'edit' ? '输入即自动保存' : '双版已保存，可跨端同步'}</small>
+      </div>
+      ${statsHtml}
+      <div class="cmp-body">${mainHtml}</div>
+      <div class="cmp-foot row between wrap">
+        <div class="row wrap cmp-apply-grp">
+          ${data.leftText.trim() ? `<button type="button" class="soft cmp-sm-btn" data-a="st_cmp_apply" data-id="left">全用${esc(data.leftLabel)}写入正文</button>` : ''}
+          ${data.rightText.trim() ? `<button type="button" class="soft cmp-sm-btn" data-a="st_cmp_apply" data-id="right">全用${esc(data.rightLabel)}写入正文</button>` : ''}
+          ${hasAny ? `<button type="button" class="solid cmp-sm-btn" data-a="st_cmp_apply" data-id="merge">${C.icon('Check', 16)}采纳合并结果写入正文</button>` : ''}
+        </div>
+        ${C.btn('close', '关闭', '', 'plain')}
+      </div>`, 'cmp-modal');
+
+    if (cmpState.tab === 'diff' && cmpState.focusIdx > 0) {
+      const target = document.querySelector(`#cmpScroll [data-diff-seq="${cmpState.focusIdx}"]`);
+      if (target) target.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   // ==================== 7. 角色卡图片（头像与图集） ====================
@@ -1946,6 +2547,144 @@ window.InkStudio = (() => {
   // ==================== Action 分发 ====================
   function handleAction(a, d) {
     switch (a) {
+      // 正文双版比对（左 GPT / 右 Gemini）
+      case 'st_cmp_open': {
+        const targetId = d || C.getEditing?.() || '';
+        if (targetId) openCompareModal(targetId, { fromOpen: true });
+        return true;
+      }
+      case 'st_cmp_tab': {
+        flushCompareSave();
+        if (cmpState.recId) openCompareModal(cmpState.recId, { tab: d || 'diff' });
+        return true;
+      }
+      case 'st_cmp_only': {
+        cmpState.onlyDiffs = !cmpState.onlyDiffs;
+        if (cmpState.recId) openCompareModal(cmpState.recId, { tab: 'diff' });
+        return true;
+      }
+      case 'st_cmp_layout': {
+        cmpState.mobileLayout = cmpState.mobileLayout === 'unified' ? 'split' : 'unified';
+        if (cmpState.recId) openCompareModal(cmpState.recId, { tab: 'diff' });
+        return true;
+      }
+      case 'st_cmp_nav': {
+        const r = C.find(cmpState.recId);
+        if (!r) return true;
+        const data = readCompareMeta(r);
+        const total = compareTexts(data.leftText, data.rightText).stats.totalDiffs;
+        if (!total) return true;
+        if (d === 'prev') cmpState.focusIdx = cmpState.focusIdx <= 1 ? total : cmpState.focusIdx - 1;
+        else cmpState.focusIdx = cmpState.focusIdx >= total ? 1 : cmpState.focusIdx + 1;
+        openCompareModal(cmpState.recId, { tab: 'diff' });
+        return true;
+      }
+      case 'st_cmp_pick': {
+        const [idxStr, pickVal] = d.split('|');
+        cmpState.picks[idxStr] = pickVal;
+        if (cmpState.recId) openCompareModal(cmpState.recId, { tab: 'diff' });
+        return true;
+      }
+      case 'st_cmp_pick_all': {
+        cmpState.fallback = d === 'right' ? 'right' : 'left';
+        cmpState.picks = {};
+        if (cmpState.recId) openCompareModal(cmpState.recId, { tab: 'diff' });
+        C.toast(cmpState.fallback === 'right' ? '已全部默认采纳右版' : '已全部默认采纳左版');
+        return true;
+      }
+      case 'st_cmp_swap': {
+        flushCompareSave();
+        const r = C.find(cmpState.recId);
+        if (!r) return true;
+        const cur = readCompareMeta(r);
+        saveCompareFields(r.id, {
+          leftLabel: cur.rightLabel,
+          rightLabel: cur.leftLabel,
+          leftText: cur.rightText,
+          rightText: cur.leftText,
+          updated: Date.now(),
+        });
+        cmpState.picks = {};
+        openCompareModal(r.id, { tab: 'edit' });
+        C.toast('已交换左右两版');
+        return true;
+      }
+      case 'st_cmp_load_cur': {
+        flushCompareSave();
+        const r = C.find(cmpState.recId);
+        if (!r) return true;
+        const bodyNow = C.getEditing?.() === r.id ? (document.querySelector('#body')?.value ?? r.body) : r.body;
+        if (!bodyNow.trim()) { C.toast('当前正文为空'); return true; }
+        const cur = readCompareMeta(r);
+        const next = { ...cur, updated: Date.now() };
+        if (d === 'right') next.rightText = bodyNow;
+        else next.leftText = bodyNow;
+        saveCompareFields(r.id, next);
+        openCompareModal(r.id, { tab: 'edit' });
+        C.toast(d === 'right' ? '已载入当前正文到右版' : '已载入当前正文到左版');
+        return true;
+      }
+      case 'st_cmp_import_toggle': {
+        flushCompareSave();
+        cmpState.importOpen = !cmpState.importOpen;
+        if (cmpState.recId) openCompareModal(cmpState.recId, { tab: 'edit' });
+        return true;
+      }
+      case 'st_cmp_import': {
+        flushCompareSave();
+        const srcId = document.querySelector('#cmpImportRec')?.value || '';
+        const src = C.find(srcId), r = C.find(cmpState.recId);
+        if (!src || !r) { C.toast('请先选择要导入的记录'); return true; }
+        const cur = readCompareMeta(r);
+        const next = { ...cur, updated: Date.now() };
+        if (d === 'right') next.rightText = src.body;
+        else next.leftText = src.body;
+        saveCompareFields(r.id, next);
+        cmpState.importOpen = false;
+        openCompareModal(r.id, { tab: 'edit' });
+        C.toast(`已将「${src.title || '选中记录'}」导入${d === 'right' ? '右版' : '左版'}`);
+        return true;
+      }
+      case 'st_cmp_clear': {
+        flushCompareSave();
+        const r = C.find(cmpState.recId);
+        if (!r) return true;
+        saveCompareFields(r.id, null);
+        cmpState.picks = {};
+        cmpState.focusIdx = 0;
+        openCompareModal(r.id, { tab: 'edit' });
+        C.toast('已清空双版比对内容');
+        return true;
+      }
+      case 'st_cmp_apply': {
+        flushCompareSave();
+        const r = C.find(cmpState.recId);
+        if (!r) return true;
+        const data = readCompareMeta(r);
+        let nextBody = '';
+        let label = '';
+        if (d === 'left') {
+          if (!data.leftText.trim()) { C.toast('左版内容为空'); return true; }
+          nextBody = data.leftText;
+          label = data.leftLabel;
+        } else if (d === 'right') {
+          if (!data.rightText.trim()) { C.toast('右版内容为空'); return true; }
+          nextBody = data.rightText;
+          label = data.rightLabel;
+        } else {
+          const cmp = compareTexts(data.leftText, data.rightText);
+          nextBody = cmpBuildMerged(cmp.rows, cmpState.picks, cmpState.fallback, cmp.separator);
+          label = '合并结果';
+        }
+        const updated = C.revise(r, { body: nextBody });
+        C.update([updated]);
+        if (C.getEditing?.() === r.id && C.setEditorBody) C.setEditorBody(updated);
+        else if (!C.getEditing?.()) C.render();
+        C.closePop(true);
+        C.toast(`已将「${label}」写入正文（${C.words(nextBody)} 字）`);
+        return true;
+      }
+
       // 角色卡图片
       case 'st_role_img_pick': {
         if (!C.find(d) && C.saveEdit) C.saveEdit(true);
@@ -2605,6 +3344,7 @@ window.InkStudio = (() => {
     renderEditorOutline, openChapterOutlineModal, updateBanner, renderUpdateCard,
     renderGitHubSyncCard, openGitHubSyncHistoryModal, setGhSyncBusy, setUpdBusy,
     renderMarkdown, stripMarkdown,
+    compareTexts, openCompareModal, hasCompareData, flushCompareSave, syncCompareButton,
     outlineChapterFor, chapterHasOutline, syncOutlineForEditor, flushOutlineSave,
     updateOutlineLiveWords, refreshOpenOutline,
     roleAvatar, renderRoleMediaBar, handlePickedImage,

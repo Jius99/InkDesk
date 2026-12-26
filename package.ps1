@@ -1,10 +1,10 @@
 ﻿$ErrorActionPreference='Stop'
-$dest=Join-Path $PSScriptRoot 'outputs\拾墨-1.4'
+$dest=Join-Path $PSScriptRoot 'outputs\拾墨-1.5'
 $desk=Join-Path $dest 'Windows便携版'
 $nodeFolder=Get-Command node.exe -All | ForEach-Object {Split-Path $_.Source -Parent} | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'LICENSE') } | Select-Object -First 1
 if(!$nodeFolder){throw 'Node.js distribution with LICENSE required'}
 foreach($part in @('web','runtime')){New-Item -ItemType Directory -Force -Path (Join-Path $desk $part) | Out-Null}
-$entryFiles=@('拾墨.exe','server.js','updater.js','gh-sync.js','merge.js','certificate.ps1','使用说明.txt','CHANGELOG.md','mcp.js','mcp-tools.js','mcp-records.js','mcp-studio.js','mcp-files.js','MCP.md')
+$entryFiles=@('拾墨.exe','server.js','updater.js','gh-sync.js','diff.js','merge.js','certificate.ps1','使用说明.txt','CHANGELOG.md','mcp.js','mcp-tools.js','mcp-records.js','mcp-studio.js','mcp-files.js','MCP.md')
 foreach($name in $entryFiles){
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $desk
 }

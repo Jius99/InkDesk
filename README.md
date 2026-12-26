@@ -1,4 +1,4 @@
-# 拾墨 1.4
+# 拾墨 1.5
 
 给个人使用的本地写作台。使用方式见 [使用说明](使用说明.txt)，版本变更见 [更新日志](CHANGELOG.md)。预览图来自独立测试库，正式书库初始为空。
 
@@ -6,7 +6,8 @@
 
 在 [Releases](https://github.com/Jius99/InkDesk/releases) 下载 Windows 便携包或 Android APK。Windows 完整解压后双击「拾墨.exe」。从旧版升级前，请从托盘退出旧程序。安卓可以保留原数据覆盖安装。
 
-1.4 版在离线灵感、章节、人物、设定、时间线与全库搜索基础上，提供完整的长篇创作工坊、GitHub 私有仓库跨网云同步与 GitHub 自动更新能力，全部支持桌面与安卓端同步及本机 MCP 读写：
+1.5 版在离线灵感、章节、人物、设定、时间线与全库搜索基础上，提供正文双版比对（GPT / Gemini）、完整长篇创作工坊、GitHub 私有仓库跨网云同步与 GitHub 自动更新能力，全部支持桌面与安卓端同步及本机 MCP 读写：
+- **正文双版比对（左版 GPT / 右版 Gemini）**：内置零依赖中文词级差异引擎（基于 `Intl.Segmenter('zh-CN')` 词边界分词与语义清理），在编辑器工具栏与菜单中一键打开左右并排比对：左侧放 **GPT 版**、右侧放 **Gemini 版**，以暖红/翠绿词级高亮精准标出所有删改与增补内容；支持「只看差异」、上一处/下一处差异跳转、手机端「左右并排 / 上下整合」一键切换、逐段自由点选（用左版 / 用右版 / 双留 / 舍弃）、合并预览及一键写入正文，双版快照自动跨端同步并开放 3 个 MCP 工具。
 - **全站原生 Markdown 显示与分栏预览**：零依赖防 XSS 渲染器支持标题、粗斜体、删除线、待办列表、代码块、引用块与 GFM 表格；编辑器支持「编辑 / 分栏 / 预览」三模式，人物、世界观、时间线、灵感、卷章树、伏笔与画布卡片均以 Markdown 排版呈现。
 - **GitHub 私有仓库云同步（Windows + Android）**：支持通过用户自己的 GitHub **私有（Private）仓库**（例如 `owner/my-private-notes`）跨网络双向同步书库，无需局域网或自建服务器。基于 GitHub REST Contents + Git Blobs API 零依赖原生实现，支持空仓库自动初始化、`> 1 MB` 大文件（含角色图集）自动 Blob 读取、`HTTP 409` 并发重试与三方版本合并（并发冲突自动保留冲突副本不丢稿）；内置强制私有仓库安全校验（拒绝向公开仓库推送）与 Token 本机脱敏存储。
 - **卷章场景树与宽屏长细纲工作台**：支持「分卷 → 章节 → 场景」三级折叠大纲、桌面 `1040px` 双栏长细纲编辑器（全程实时自动保存、结构快捷插入、Markdown 预览）以及正文编辑器自动展开的细纲「对照」分栏（支持场景查看所属章细纲、桌面拖拽调宽、手机端置顶防软键盘遮挡）。
@@ -18,7 +19,7 @@
 
 ### 本机 MCP
 
-Windows 端共提供 **106 个工具**，也可用 `--read-only` 仅开放 **41 个查询工具**。打开「同步与备份 → Agent 接口」复制本机配置，详见 [MCP 接入和工具列表](MCP.md)。应用没有内置模型、AI 生成按钮或模型密钥。Agent 的网络请求取决于你使用的外部客户端。
+Windows 端共提供 **109 个工具**，也可用 `--read-only` 仅开放 **42 个查询工具**。打开「同步与备份 → Agent 接口」复制本机配置，详见 [MCP 接入和工具列表](MCP.md)。应用没有内置模型、AI 生成按钮或模型密钥。Agent 的网络请求取决于你使用的外部客户端。
 
 ## GitHub 选型记录
 
@@ -34,6 +35,7 @@ Windows 端共提供 **106 个工具**，也可用 `--read-only` 仅开放 **41 
 | [novel-outline-craft](https://github.com/CrazyDave12138/novel-outline-craft) · MIT | 中文网文逐章细纲结构（本章目标、节拍拆分、出场人物、伏笔呼应、章末钩子） | 在每章 `meta` 内落地结构化细纲节拍与一键转场景工具，支持全文检索、双端同步与 MCP 全量读写。 |
 | [update-electron-app](https://github.com/electron/update-electron-app) · MIT & [BlueTodo-Monitor](https://github.com/bray8en-ux/BlueTodo-Monitor) · MIT | 基于 GitHub Releases API 的轻量级更新检测与 SHA-256 校验思路 | 不引入 Electron，分别以零依赖 `updater.js`（Node.js）和 `Updater.java`（Android）实现后端/原生检查、403 网页回退与校验下载，保持前端 CSP 零外链。 |
 | [obsidian-git](https://github.com/Vinzent03/obsidian-git) · MIT、[isomorphic-git](https://github.com/isomorphic-git/isomorphic-git) · MIT & [Obsidian-GitHub-Sync](https://github.com/kevinmkchin/Obsidian-GitHub-Sync) · MIT | 以个人私有 GitHub 仓库作为免费跨端云同步后端，借助 Fine-Grained PAT 与 REST Contents API 免除手机端本地 Git 二进制依赖 | 不打包 `git` 或重量级 `isomorphic-git`，分别用零依赖 `gh-sync.js`（Node.js）与 `GitHubSync.java`（Android）基于 Contents + Git Blobs API 实现跨网双向三方合并，强制校验 `private=true` 杜绝误推公开仓库。 |
+| [jsdiff](https://github.com/kpdecker/jsdiff) · BSD-3-Clause & [diff-match-patch](https://github.com/google/diff-match-patch) · Apache-2.0 | 经典段落/词级 LCS 差异对齐与单字偶合语义清理思路 | 零依赖原生实现 `diff.js` 与前端中文比对引擎，结合 `Intl.Segmenter('zh-CN')` 中文分词、二元字符相似度段落配对及逐段采纳合并，完整支持桌面/安卓与 MCP 读写。 |
 
 功能设计参考以上项目的公开说明。写作、同步与启动器代码独立实现。界面图标来自 Lucide，许可见 [THIRD-PARTY.txt](web/THIRD-PARTY.txt)。便携版附带 Node.js 及其授权文件。
 

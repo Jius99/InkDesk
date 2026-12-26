@@ -15,6 +15,7 @@ const mcp = require('../mcp-tools');
 const { merge } = require('../merge');
 const { createUpdater, compareVersions } = require('../updater');
 const { createGitHubSync, mergeThreeWay } = require('../gh-sync');
+const { compareTexts, buildMergedText } = require('../diff');
 
 const studioTools = [
   'universes_list', 'universe_read', 'universe_create', 'universe_update', 'book_bind_universe', 'record_share_to_universe',
@@ -24,6 +25,7 @@ const studioTools = [
   'canvases_list', 'canvas_read', 'canvas_create', 'canvas_update', 'canvas_node_upsert', 'canvas_node_delete', 'canvas_edge_upsert', 'canvas_edge_delete',
   'chapter_outline_read', 'chapter_outline_update', 'chapter_beat_upsert', 'chapter_beat_delete', 'chapter_beats_reorder', 'chapter_outline_to_scenes',
   'role_images_list', 'role_image_add', 'role_image_update',
+  'compare_read', 'compare_save', 'compare_apply',
   'update_check', 'update_config_get', 'update_config_set', 'update_download',
   'github_sync_status', 'github_sync_config', 'github_sync_test', 'github_sync_run', 'github_sync_history',
 ];
@@ -77,11 +79,11 @@ function createHarness(t) {
   return { call, ctx, home };
 }
 
-test('全部 106 个 MCP 工具注册完整，51 个工坊/更新/云同步工具严格遵守只读隔离与并发控制', t => {
+test('全部 109 个 MCP 工具注册完整，54 个工坊/比对/更新/云同步工具严格遵守只读隔离与并发控制', t => {
   const all = mcp.tools(false);
   const ro = mcp.tools(true);
-  assert.equal(all.length, 106);
-  assert.equal(ro.length, 41);
+  assert.equal(all.length, 109);
+  assert.equal(ro.length, 42);
   for (const name of studioTools) {
     const spec = all.find(x => x.name === name);
     assert.ok(spec, '缺少工坊工具 ' + name);
@@ -533,6 +535,87 @@ test('GitHub 私有仓库云同步：私有校验、空仓库初始化、双端�
   assert.equal(cleared.configured, false);
 });
 
+test('正文双版比对引擎 diff.js 与 compare_save/compare_read/compare_apply MCP 全流程', t => {
+  const left = [
+    '雨夜的旧城格外安静。',
+    '林北推开修车铺的木门，听见风铃轻响。',
+    '柜台上的老怀表指针忽然停住了。',
+  ].join('\n\n');
+  const right = [
+    '雨夜的旧城格外安静。',
+    '林北推开修车铺的铁门，听见一阵急促的风铃声。',
+    '门外闪过一道模糊的影子。',
+  ].join('\n\n');
+
+  const diff = compareTexts(left, right);
+  assert.equal(diff.separator, '\n\n');
+  assert.equal(diff.stats.equal, 1);
+  assert.ok(diff.stats.changed >= 1);
+  assert.ok(diff.stats.totalDiffs >= 2);
+  const changedRow = diff.rows.find(r => r.type === 'changed' && r.left.includes('修车铺'));
+  assert.ok(changedRow, '应将两版改写段对齐为 changed 行');
+  assert.ok(changedRow.segments.some(s => s.op === 'del' && s.text.includes('木')));
+  assert.ok(changedRow.segments.some(s => s.op === 'ins' && s.text.includes('铁')));
+  assert.ok(changedRow.segments.some(s => s.op === 'del' && s.text.includes('轻响')));
+  assert.ok(changedRow.segments.some(s => s.op === 'ins' && s.text.includes('一阵急促')));
+
+  // 按逐段采纳规则合成：保留共同段 + 第一处改写取右版 Gemini + 其余取左版 GPT
+  const merged = buildMergedText(diff.rows, { [changedRow.index]: 'right' }, 'left', diff.separator);
+  assert.ok(merged.includes('雨夜的旧城格外安静。'));
+  assert.ok(merged.includes('铁门'));
+  assert.ok(merged.includes('老怀表') || merged.includes('影子'));
+  assert.ok(!merged.includes('\n\n\n'), '合并结果不应出现多余连续空行');
+
+  // MCP 工具完整链路测试
+  const { call } = createHarness(t);
+  const b = call('book_create', { name: '比对测试书' });
+  const ch = call('node_create', { bookId: b.id, title: '第一章 雨夜', markdown: '原始草稿' });
+
+  // 只读模式校验：允许 compare_read，禁止 compare_save / compare_apply
+  assert.doesNotThrow(() => mcp.check('compare_read', { id: ch.id }, true));
+  assert.throws(() => mcp.check('compare_save', { id: ch.id, leftText: left }, true), /只读/);
+  assert.throws(() => mcp.check('compare_apply', { id: ch.id, choice: 'left' }, true), /只读/);
+
+  // 分步写入左侧 GPT 与右侧 Gemini，互不覆盖
+  const s1 = call('compare_save', { id: ch.id, leftText: left });
+  assert.equal(s1.leftLabel, 'GPT 版');
+  assert.equal(s1.rightLabel, 'Gemini 版');
+  const s2 = call('compare_save', { id: ch.id, rightText: right, expectedRev: s1.rev });
+  assert.ok(s2.stats.totalDiffs >= 2);
+  assert.throws(() => call('compare_save', { id: ch.id, leftText: 'stale', expectedRev: s1.rev }), /版本冲突/);
+
+  // compare_read 支持完整读取、onlyDiffs 与临时对比
+  const rFull = call('compare_read', { id: ch.id });
+  assert.equal(rFull.hasCompare, true);
+  assert.equal(rFull.leftText, left);
+  assert.equal(rFull.rightText, right);
+  const rDiffs = call('compare_read', { id: ch.id, onlyDiffs: true, includeText: false });
+  assert.equal(rDiffs.leftText, undefined);
+  assert.ok(rDiffs.rows.every(row => row.type !== 'equal' && row.type !== 'blank'));
+  const rAdhoc = call('compare_read', { id: ch.id, leftText: '甲乙丙', rightText: '甲乙丙' });
+  assert.equal(rAdhoc.stats.totalDiffs, 0);
+
+  // compare_apply 支持逐段 merge、单侧写入与清空
+  const targetRow = rFull.rows.find(row => row.type === 'changed' && row.left.includes('木门'));
+  const applied = call('compare_apply', {
+    id: ch.id,
+    choice: 'merge',
+    picks: [{ index: targetRow.index, choice: 'right' }],
+    fallback: 'left',
+    keepCompare: true,
+    expectedRev: s2.rev,
+  });
+  assert.equal(applied.keptCompare, true);
+  const afterBody = call('node_content_read', { bookId: b.id, nodeId: ch.id });
+  assert.ok(afterBody.markdown.includes('铁门'));
+  assert.equal(call('compare_read', { id: ch.id }).hasCompare, true);
+
+  const appliedRight = call('compare_apply', { id: ch.id, choice: 'right', keepCompare: false, expectedRev: applied.rev });
+  assert.equal(appliedRight.keptCompare, false);
+  assert.equal(call('node_content_read', { bookId: b.id, nodeId: ch.id }).markdown, right);
+  assert.equal(call('compare_read', { id: ch.id }).hasCompare, false);
+});
+
 test('merge.js 支持 meta 字段的深层比较与冲突副本保留', () => {
   const baseRec = {
     id: 'fs1', type: 'foreshadow', bookId: 'b1', title: '挂钟', body: '', tag: '主线',
@@ -647,6 +730,32 @@ test('桌面端与手机端工坊 E2E 交互（共享世界观、卷章场景树
   // 打开该章节下的「场景」正文时，同样自动展示所属章节细纲
   await page.locator('.tree-scene .scene-main', { hasText: '修车铺夜谈' }).click();
   await page.locator('#edOutline .out-md-view', { hasText: '门铃连响三声' }).waitFor();
+  await page.locator('[data-a="done"]').click();
+
+  // 1.6 正文双版比对（左 GPT / 右 Gemini）：差异高亮、只看差异、逐段采纳并写入正文
+  await page.locator('.tree-ch [data-a="edit"]', { hasText: '第一章 初遇' }).click();
+  await page.locator('.ed-cmp-btn').click();
+  await page.locator('#modal.cmp-modal').waitFor();
+  await page.locator('#cmpLeftText').fill('雨夜的旧城格外安静。\n\n林北推开木门，听见风铃轻响。');
+  await page.locator('#cmpRightText').fill('雨夜的旧城格外安静。\n\n林北推开铁门，听见一阵急促的风铃声。\n\n门外闪过一道人影。');
+  await page.locator('.cmp-edit-bar [data-a="st_cmp_tab"][data-id="diff"]').click();
+  await page.locator('.cmp-head-l', { hasText: 'GPT 版' }).waitFor();
+  await page.locator('.cmp-head-r', { hasText: 'Gemini 版' }).waitFor();
+  await page.locator('.cmp-cell-l .diff-del', { hasText: '木' }).waitFor();
+  await page.locator('.cmp-cell-r .diff-ins', { hasText: '铁' }).waitFor();
+  // 开启「只看差异」后相同段落隐藏
+  await page.locator('[data-a="st_cmp_only"]').click();
+  assert.equal(await page.locator('.cmp-row-equal').count(), 0, '只看差异模式应隐藏完全相同段落');
+  // 差异导航与逐段采纳右版 Gemini
+  await page.locator('[data-a="st_cmp_nav"][data-id="next"]').click();
+  await page.locator('.cmp-diff-block.is-focus').waitFor();
+  await page.locator('.cmp-diff-block').first().locator('[data-a="st_cmp_pick"]', { hasText: '用右版' }).click();
+  await page.locator('[data-a="st_cmp_tab"][data-id="merged"]').click();
+  await page.locator('.cmp-merged-box', { hasText: '铁门' }).waitFor();
+  await page.locator('[data-a="st_cmp_apply"][data-id="merge"]').click();
+  const mergedBody = await page.locator('#body').inputValue();
+  assert.ok(mergedBody.includes('雨夜的旧城格外安静。') && mergedBody.includes('铁门'), '合并结果应实时写入编辑器正文');
+  await page.locator('.ed-cmp-btn .out-dot').waitFor();
   await page.locator('[data-a="done"]').click();
 
   // 2. 跨书共享世界观
@@ -774,6 +883,19 @@ test('桌面端与手机端工坊 E2E 交互（共享世界观、卷章场景树
   assert.ok(mobGeo.hintH <= 26, '手机端保存状态不应多行竖排，高度=' + mobGeo.hintH);
   assert.ok(mobGeo.maxMdBtnH <= 38, '手机端编辑/预览按钮不应竖排折行，高度=' + mobGeo.maxMdBtnH);
   assert.ok(mobGeo.overflow <= 1, '手机端分栏编辑器存在横向溢出 ' + mobGeo.overflow + 'px');
+  // 手机端打开双版比对弹窗：左右并排与上下整合模式均须零横向溢出
+  await page.locator('.ed-cmp-btn').click();
+  await page.locator('#modal.cmp-modal').waitFor();
+  await page.locator('.cmp-cell-l .diff-del').first().waitFor();
+  await page.locator('.cmp-cell-r .diff-ins').first().waitFor();
+  const mobCmpSplitOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.ok(mobCmpSplitOverflow <= 1, '手机端双版并排比对存在横向溢出 ' + mobCmpSplitOverflow + 'px');
+  await page.locator('[data-a="st_cmp_layout"]').click();
+  await page.locator('.cmp-unified').waitFor();
+  const mobCmpUniOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.ok(mobCmpUniOverflow <= 1, '手机端双版上下整合模式存在横向溢出 ' + mobCmpUniOverflow + 'px');
+  await page.locator('#modal [data-a="close"]').first().click();
+
   // 手机端切换 Markdown 预览模式亦须零横向溢出
   await page.locator('.md-seg [data-a="mdmode"][data-id="preview"]').click();
   await page.locator('#mdPreview').waitFor();

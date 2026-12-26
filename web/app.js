@@ -51,8 +51,11 @@ function toast(t){clearTimeout(toastTime);$('#toast').textContent=t;$('#toast').
 function pop(t,body,cls=''){$('#modal').className=cls;$('#modal').innerHTML=`<div class="row between"><h2>${t}</h2>${ib('close','关闭','X')}</div>${body}`;$('#overlay').hidden=false}
 function closePop(silent=false){
   const hadOutline=!!$('#modal.outline-modal');
+  const hadCompare=!!$('#modal.cmp-modal');
   if(window.InkStudio?.flushOutlineSave)InkStudio.flushOutlineSave();
+  if(window.InkStudio?.flushCompareSave)InkStudio.flushCompareSave();
   $('#overlay').hidden=true;$('#modal').innerHTML='';
+  if(hadCompare&&editing&&window.InkStudio?.syncCompareButton)InkStudio.syncCompareButton(editing);
   if(silent||!hadOutline)return;
   if(editing&&window.InkStudio?.refreshOpenOutline)InkStudio.refreshOpenOutline(editing);
   else if(!editing&&page==='chapter')render();
@@ -364,12 +367,14 @@ function openEditor(r,opts={}){
   const hasOutData=outCh&&window.InkStudio?InkStudio.chapterHasOutline(outCh):false;
   const outOpen=!!splitOut;
   const roleMedia=r.type==='role'&&window.InkStudio?InkStudio.renderRoleMediaBar(r):'';
+  const hasCmp=window.InkStudio?InkStudio.hasCompareData(r):false;
   const fsz=Number(ls.size)||18;
   const mdSeg=`<div class="seg md-seg" role="group" aria-label="Markdown 显示模式">${btn('mdmode','编辑','',''+(mdMode==='edit'?'on':''),'edit')}${btn('mdmode','分栏','','md-split-btn '+(mdMode==='split'?'on':''),'split')}${btn('mdmode','预览','',''+(mdMode==='preview'?'on':''),'preview')}</div>`;
   const outBtn=outCh?`<button type="button" class="${outOpen?'soft':(hasOutData?'soft out-has-btn':'plain')} ed-out-btn" data-a="st_ed_outline">${icon('ScrollText')}<span>细纲</span>${hasOutData&&!outOpen?'<i class="out-dot" aria-label="已有细纲"></i>':''}</button>`:'';
+  const cmpBtn=`<button type="button" class="${hasCmp?'soft out-has-btn':'plain'} ed-out-btn ed-cmp-btn" data-a="st_cmp_open" data-id="${esc(r.id)}" title="双版正文比对（左 GPT / 右 Gemini）">${icon('Columns2')}<span>比对</span>${hasCmp?'<i class="out-dot" aria-label="已有比对内容"></i>':''}</button>`;
   $('#app').innerHTML=`<div class="edit"><div class="editbar">
   <div class="editbar-main">${btn('back','返回','ChevronLeft','plain')}<span id="hint">${blank?'新建'+k[2]:'已保存到本机'}</span><div class="grow"></div>${btn('done','完成','Check','solid')}</div>
-  <div class="editbar-tools">${mdSeg}${outBtn}<div class="grow ed-tools-gap"></div>${ib('textsize','调整字号','BookType')}${ib('exportOne','导出为文本','Download')}</div></div>
+  <div class="editbar-tools">${mdSeg}${outBtn}${cmpBtn}<div class="grow ed-tools-gap"></div>${ib('textsize','调整字号','BookType')}${ib('exportOne','导出为文本','Download')}</div></div>
   <div class="edit-split ${splitOut?'has-outline':''}">
   <div class="paper ${mdMode==='split'?'wide-split':''}"><div class="row topfields"><span class="kind">${icon(k[1],16)}${k[2]}</span>
   ${ownerHtml}
@@ -406,6 +411,7 @@ function saveEdit(force=false){
 }
 function finish(done=false){
   if(window.InkStudio?.flushOutlineSave)InkStudio.flushOutlineSave();
+  if(window.InkStudio?.flushCompareSave)InkStudio.flushCompareSave();
   saveEdit(done&&!!($('#title').value||$('#body').value));editing=null;editorOld=null;blank=null;
   page=prevPage;render();
 }
@@ -415,6 +421,7 @@ function actions(r){
   const isShared=window.InkStudio&&InkStudio.isSharedRecord(r);
   const shareBtn=sharedKinds.has(r.type)&&w&&curBook?(isShared?btn('st_share_rec','迁回当前作品','CornerUpLeft','choice',r.id+'|'+curBook.id):btn('st_share_rec','共享到「'+esc(w.title)+'」','Share2','choice',r.id+'|'+w.id)):'';
   pop('整理'+(kinds[r.type]?.[2]||'记录'),`<div class="choices">${b(r.type==='foreshadow'?'st_fs_edit':'edit','编辑','Pencil')}
+  ${['chapter','scene','idea','role','lore','event'].includes(r.type)?btn('st_cmp_open','双版比对（GPT / Gemini）','Columns2','choice',r.id):''}
   ${r.type==='role'?btn('nav','在人物关系图中查看','GitFork','choice','relgraph'):''}
   ${r.type==='chapter'?btn('st_ch_outline','编辑章节细纲','List','choice',r.id)+btn('st_new_scene','在此章下新建场景','Plus','choice',r.id):''}
   ${shareBtn}
@@ -927,7 +934,7 @@ window.wakeInk=()=>{
   }
   lastTry=0;poll();
 };
-window.pauseInk=()=>{if(window.InkStudio?.flushOutlineSave)InkStudio.flushOutlineSave();saveEdit();flush()};
+window.pauseInk=()=>{if(window.InkStudio?.flushOutlineSave)InkStudio.flushOutlineSave();if(window.InkStudio?.flushCompareSave)InkStudio.flushCompareSave();saveEdit();flush()};
 document.addEventListener('visibilitychange',()=>document.hidden?pauseInk():wakeInk());
 window.addEventListener('pagehide',pauseInk);
 document.addEventListener('keydown',e=>{
@@ -947,6 +954,16 @@ document.addEventListener('keydown',e=>{
       getItems:()=>items,getSelected:()=>selected,getPage:()=>page,getQuery:()=>query,getEditing:()=>editing,getState:()=>state,
       find,books,active,words,when,esc,icon,btn,ib,uuid,newRow,revise,update,
       pop,closePop,toast,openEditor,saveEdit,syncEditorOld:r=>{if(editing===r.id)editorOld=r},
+      setEditorBody:r=>{
+        if(editing!==r.id)return;
+        blank=null;editorOld=r;
+        const ta=$('#body');if(ta)ta.value=r.body;
+        const wc=words(r.body);
+        if($('#words'))$('#words').textContent=wc+' 字';
+        if(mdMode!=='edit')renderMdPreview();
+        saveHint();
+        if(window.InkStudio?.updateOutlineLiveWords)InkStudio.updateOutlineLiveWords(r,wc);
+      },
       render,drawSync:drawDevice,go,output,start,kinds,setBook,
       checkUpdate,setUpdateConfig,downloadUpdate,ghSyncConfig,ghSyncTest,ghSyncRun,ghSyncHistory
     });

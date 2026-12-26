@@ -1,7 +1,7 @@
 'use strict';
 
 // The same registry powers offline discovery in mcp.js and validation on the live desktop.
-const version='1.4.2';
+const version='1.5.0';
 const registry=new Map();
 const validate=(value,schema,field)=>{
   const {type}=schema;
@@ -29,7 +29,7 @@ function add(name,description,properties,required,handler,mode){
   if(registry.has(name))throw Error('Duplicate tool '+name);
   const inputSchema={type:'object',properties,required,additionalProperties:false};
   const annotations={readOnlyHint:mode==='read',destructiveHint:mode==='destructive'||name==='content_write'||
-    name==='content_replace'||name.endsWith('_update')||name.endsWith('_delete'),openWorldHint:false,idempotentHint:mode==='read'};
+    name==='content_replace'||name==='compare_apply'||name.endsWith('_update')||name.endsWith('_delete'),openWorldHint:false,idempotentHint:mode==='read'};
   registry.set(name,{spec:{name,description,inputSchema,annotations},handler,mode});
 }
 require('./mcp-records')(add);

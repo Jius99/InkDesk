@@ -1,4 +1,4 @@
-# 拾墨 1.4 的 MCP 接口
+# 拾墨 1.5 的 MCP 接口
 
 ## 接入
 
@@ -19,7 +19,7 @@
 }
 ```
 
-默认连接有 106 个工具。将 `"--read-only"` 作为 args 的第二项，则仅列出并允许 41 个查询工具，包括读取故事树、章节细纲、角色卡配图、画布、人物关系图、伏笔、共享世界观、GitHub 私有仓库同步状态/检测/历史、GitHub 更新状态、快照和拼书。只读开关只约束这条 MCP 连接。
+默认连接有 109 个工具。将 `"--read-only"` 作为 args 的第二项，则仅列出并允许 42 个查询工具，包括读取故事树、章节细纲、正文双版比对、角色卡配图、画布、人物关系图、伏笔、共享世界观、GitHub 私有仓库同步状态/检测/历史、GitHub 更新状态、快照和拼书。只读开关只约束这条 MCP 连接。
 
 拾墨不调用生成模型。外部 Agent 可以读取书稿及回收站，内容会进入该客户端的上下文。只应向可信客户端提供配置。全功能连接可改稿、导出、调整同步和配对。手机配对须人工核实两端的配对码，切勿同意陌生设备。
 
@@ -41,6 +41,7 @@
 | 卷章场景树 | `story_tree`、`volumes_list`、`volume_create`、`volume_update`、`scenes_list`、`scene_read`、`scene_create`、`scene_update`、`scenes_reorder` |
 | 章节细纲 | `chapter_outline_read`、`chapter_outline_update`、`chapter_beat_upsert`、`chapter_beat_delete`、`chapter_beats_reorder`、`chapter_outline_to_scenes` |
 | 章节与正文 | `node_create`、`node_update`、`node_content_read`、`content_write`、`content_replace` |
+| 正文双版比对 | `compare_read`、`compare_save`、`compare_apply` |
 | 无限故事画布 | `canvases_list`、`canvas_read`、`canvas_create`、`canvas_update`、`canvas_node_upsert`、`canvas_node_delete`、`canvas_edge_upsert`、`canvas_edge_delete` |
 | 人物、配图与关系图 | `roles_list`、`role_read`、`role_create`、`role_update`、`role_images_list`、`role_image_add`、`role_image_update`、`character_graph_get`、`relations_list`、`relation_create`、`relation_update`、`role_layout_update` |
 | 伏笔追踪 | `foreshadows_list`、`foreshadow_read`、`foreshadow_create`、`foreshadow_update`、`foreshadow_add_clue` |
