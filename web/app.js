@@ -25,6 +25,7 @@ const kinds={
 const sharedKinds=new Set(['role','lore','event','relation','foreshadow','canvas']);
 const categories=['剧情','对白','人物','设定','伏笔'];
 let items=[], stamp='', state={}, page='idea', selected=ls.book||'', archived=false, filter='', query='', editing=null, prevPage='', timer, toastTime, busy=false, loading=false, editorOld=null;
+let mdMode=['edit','split','preview'].includes(ls.mdMode)?ls.mdMode:'edit';
 let pending=new Map(), posting=false, savingErr=false, lastTry=0;
 const find=id=>items.find(x=>x.id===id);
 const books=()=>items.filter(r=>r.type==='book'&&!r.deleted).sort((a,b)=>a.created-b.created);
@@ -152,7 +153,7 @@ function dashboard(rows){
   return `<aside class="rail"><section class="recap"><div class="summary"><div class="row between"><strong>创作概览</strong>${icon('Feather',20)}</div>
   <div class="numbers">${[[count,'正文字数'],[chapters.length,'章节'],[rows.filter(r=>r.type==='idea'&&!r.archived).length,'灵感']].map(([v,k])=>`<div><b>${v.toLocaleString()}</b><small>${k}</small></div>`).join('')}</div></div>${scene()}</section>
   <div class="railbox"><h3>${recent?'继续写作':'我的书架'}${icon('BookOpen',17)}</h3>
-  ${recent?`<button data-a="edit" data-id="${recent.id}" class="resume"><b>${esc(recent.title||'未命名章节')}</b><span>${esc(recent.body.slice(0,65)||'暂无正文')}</span><small>${when(recent.updated)} · ${words(recent.body)} 字</small></button>`:`<p>${books().length?'给你的作品写下第一章。':'创建作品后，人物、设定和章节就能放在一起。'}</p>${btn(books().length?'new':'newbook',books().length?'写第一章':'新建作品','Plus','soft wide','chapter')}`}</div>
+  ${recent?`<button data-a="edit" data-id="${recent.id}" class="resume"><b>${esc(recent.title||'未命名章节')}</b><span>${esc((window.InkStudio?InkStudio.stripMarkdown(recent.body):recent.body).slice(0,65)||'暂无正文')}</span><small>${when(recent.updated)} · ${words(recent.body)} 字</small></button>`:`<p>${books().length?'给你的作品写下第一章。':'创建作品后，人物、设定和章节就能放在一起。'}</p>${btn(books().length?'new':'newbook',books().length?'写第一章':'新建作品','Plus','soft wide','chapter')}`}</div>
   ${openFs?`<div class="railbox"><h3>伏笔提醒${icon('BookmarkCheck',17)}</h3><p>还有 <strong>${openFs}</strong> 条未回收/推进中的伏笔。</p>${btn('nav','查看伏笔追踪','ArrowRight','soft wide','foreshadow')}</div>`:''}
   ${tags.size?`<div class="railbox"><h3>灵感标签${icon('Tags',17)}</h3><div class="tagcloud">${[...tags].map(([k,v])=>btn('filt',esc(k)+' · '+v,'',filter===k?'chip chosen':'chip',k)).join('')}</div></div>`:''}
   <div class="local">${icon('HardDrive',16)} 本机保存 · ${(state.on&&state.paired)?'已配对手机':'离线可用'}</div></aside>`;
@@ -182,7 +183,7 @@ function viewList(){
     ${del?(kinds[r.type]?.[2]||r.type)+' · ':''}${when(r.updated)}${r.bookId&&!selected&&!shared?`<span class="owner">${esc(find(r.bookId)?.title||'')}</span>`:''}
     <div class="grow"></div>${del?btn('restore','恢复','RotateCcw','link',r.id):`${idea?ib('pin',r.pinned?'取消置顶':'置顶',r.pinned?'PinOff':'Pin',r.id):''}${ib('actions','更多操作','Ellipsis',r.id)}`}</div>
     <button class="snippet ${av?'role-card-row':''}" data-a="${del?'preview':'edit'}" data-id="${r.id}">${av?`<img class="role-thumb" src="${av}" alt="">`:''}<div class="grow">${r.title?`<b>${esc(r.title)}</b>`:idea?'':'<b>未命名'+(kinds[r.type]?.[2]||r.type)+'</b>'}
-    <span>${esc(r.body.slice(0,360))}${r.body.length>360?'…':''}</span></div></button>
+    ${r.body?(window.InkStudio?`<div class="md-view md-card">${InkStudio.renderMarkdown(r.body,{compact:true,maxLen:420})}</div>`:`<span>${esc(r.body.slice(0,360))}${r.body.length>360?'…':''}</span>`):'<span></span>'}</div></button>
     ${page==='chapter'?`<div class="count">${words(r.body)} 字</div>`:''}</article>`;
   }).join('');
 }
@@ -242,6 +243,7 @@ function jumpToMatch(r){
   if(find(r.bookId)?.type==='book')setBook(r.bookId);
   page=r.type==='scene'||r.type==='volume'?'chapter':r.type==='world'?'lore':r.type;
   archived=r.archived;filter='';query='';
+  if(mdMode==='preview')mdMode='edit';
   openEditor(r);
   for(const id of ['#body','#title','#detail']){
     const el=$(id), at=el.value.toLowerCase().indexOf(term);
@@ -329,6 +331,21 @@ function start(type,from,body='',title=''){
   if(from||body)saveEdit(true);
 }
 let pendingText=null, blank=null;
+function renderMdPreview(){
+  const box=$('#mdPreview'), ta=$('#body');
+  if(!box||!ta)return;
+  box.innerHTML=window.InkStudio?(InkStudio.renderMarkdown(ta.value)||'<div class="md-empty">暂无正文内容，切换「编辑」或双击此处开始写作…</div>'):esc(ta.value);
+}
+function applyMdMode(next){
+  mdMode=['edit','split','preview'].includes(next)?next:'edit';
+  try{ls.mdMode=mdMode}catch{}
+  const stage=$('#bodyStage'), paper=$('.edit .paper');
+  if(stage)stage.className='body-stage md-mode-'+mdMode;
+  if(paper)paper.classList.toggle('wide-split',mdMode==='split');
+  document.querySelectorAll('.md-seg button').forEach(b=>b.classList.toggle('on',b.dataset.id===mdMode));
+  if(mdMode!=='edit')renderMdPreview();
+  else $('#body')?.focus();
+}
 function openEditor(r,opts={}){
   closePop(true);editing=r.id;editorOld=r;blank=find(r.id)?null:r;prevPage=page;
   const k=kinds[r.type]||['记录','FileText','记录'];
@@ -347,20 +364,30 @@ function openEditor(r,opts={}){
   const hasOutData=outCh&&window.InkStudio?InkStudio.chapterHasOutline(outCh):false;
   const outOpen=!!splitOut;
   const roleMedia=r.type==='role'&&window.InkStudio?InkStudio.renderRoleMediaBar(r):'';
+  const fsz=Number(ls.size)||18;
+  const mdSeg=`<div class="seg md-seg" role="group" aria-label="Markdown 显示模式">${btn('mdmode','编辑','',''+(mdMode==='edit'?'on':''),'edit')}${btn('mdmode','分栏','','md-split-btn '+(mdMode==='split'?'on':''),'split')}${btn('mdmode','预览','',''+(mdMode==='preview'?'on':''),'preview')}</div>`;
   $('#app').innerHTML=`<div class="edit"><div class="editbar">
   ${btn('back','返回','ChevronLeft','plain')}<span id="hint">${blank?'新建'+k[2]:'已保存到本机'}</span><div class="grow"></div>
+  ${mdSeg}
   ${outCh?btn('st_ed_outline',hasOutData&&!outOpen?'细纲 · 有内容':'细纲','ScrollText',outOpen?'soft':(hasOutData?'soft out-has-btn':'plain')):''}
   ${ib('textsize','调整字号','BookType')}${ib('exportOne','导出为文本','Download')}${btn('done','完成','Check','solid')}</div>
   <div class="edit-split ${splitOut?'has-outline':''}">
-  <div class="paper"><div class="row topfields"><span class="kind">${icon(k[1],16)}${k[2]}</span>
+  <div class="paper ${mdMode==='split'?'wide-split':''}"><div class="row topfields"><span class="kind">${icon(k[1],16)}${k[2]}</span>
   ${ownerHtml}
   <input id="detail" placeholder="${tagLabel[r.type]||'标签'}（可选）" value="${esc(r.tag)}"></div>
   ${sceneBar}${roleMedia}
   <input id="title" placeholder="${r.type==='idea'?'标题（可选）':r.type==='role'?'人物姓名':r.type==='chapter'?'章节标题':'输入标题'}" value="${esc(r.title)}">
-  <textarea id="body" aria-label="正文" spellcheck="false" placeholder="${r.type==='role'?'外貌、性格、经历、动机……':r.type==='event'?'记下事件经过和涉及的人物……':'从这里开始写……'}" style="font-size:${Number(ls.size)||18}px">${esc(r.body)}</textarea>
-  <footer><span id="words">${words(r.body)} 字</span><span>${isPhone?'本机离线可写':'Ctrl + S 保存'}</span></footer></div>${splitOut}</div></div>`;
-  scrollTo(0,0);const focus=r.title||r.type==='idea'?'#body':'#title';$(focus).focus();
-  if(focus==='#body')$('#body').setSelectionRange(r.body.length,r.body.length);
+  <div id="bodyStage" class="body-stage md-mode-${mdMode}">
+    <textarea id="body" aria-label="正文" spellcheck="false" placeholder="${r.type==='role'?'支持 Markdown：外貌、性格、经历、动机……':r.type==='event'?'支持 Markdown：记下事件经过和涉及的人物……':'支持 Markdown 语法，从这里开始写……'}" style="font-size:${fsz}px">${esc(r.body)}</textarea>
+    <div id="mdPreview" class="md-view md-editor-preview" style="font-size:${fsz}px"></div>
+  </div>
+  <footer><span id="words">${words(r.body)} 字</span><span>${isPhone?'支持 Markdown · 离线可写':'支持 Markdown · Ctrl + S 保存'}</span></footer></div>${splitOut}</div></div>`;
+  if(mdMode!=='edit')renderMdPreview();
+  scrollTo(0,0);
+  if(mdMode!=='preview'){
+    const focus=r.title||r.type==='idea'?'#body':'#title';$(focus).focus();
+    if(focus==='#body')$('#body').setSelectionRange(r.body.length,r.body.length);
+  }
 }
 function saveEdit(force=false){
   clearTimeout(timer);timer=null;
@@ -791,13 +818,14 @@ async function act(a,d){
     case 'edit':return openEditor(r);
     case 'actions':return actions(r);
     case 'back':case 'done':return finish(a==='done');
-    case 'textsize':ls.size=({16:18,18:21,21:24,24:16})[ls.size||18]||18;$('#body').style.fontSize=ls.size+'px';return;
+    case 'mdmode':return applyMdMode(d);
+    case 'textsize':ls.size=({16:18,18:21,21:24,24:16})[ls.size||18]||18;$('#body').style.fontSize=ls.size+'px';if($('#mdPreview'))$('#mdPreview').style.fontSize=ls.size+'px';return;
     case 'pin':update([revise(r,{pinned:!r.pinned})]);return render();
     case 'archive':update([revise(r,{archived:!r.archived})]);closePop();return render();
     case 'convert':{const [id,t]=d.split('|');const src=find(id);setBook(src.bookId);if(t==='foreshadow'){const bId=src.bookId||books()[0]?.id||'';if(!bId)return toast('请先创建一部作品');update([newRow('foreshadow',{bookId:bId,title:src.title||src.body.trim().slice(0,36),body:src.body,tag:src.tag||'主线',meta:{status:'planted',importance:'normal',clues:[]}})]);go('foreshadow');return toast('已复制为伏笔')}go(t);return start(t,src)}
     case 'delete':return pop('移入回收站',`<p>${r.type==='book'?'这部作品及所属内容会暂时隐藏，恢复作品后可再次查看。':'之后可以在回收站恢复。'}</p>${btn('trash','确认移入','Trash2','solid wide',d)}`);
     case 'trash':case 'restore':update([revise(r,{deleted:a==='trash'})]);if(r.type==='book'&&selected===r.id)setBook('');closePop();render();return toast(a==='trash'?'已移入回收站':'已恢复');
-    case 'preview':return pop(esc(r.title||'预览'),`<p class="pre">${esc(r.body)}</p>${btn('restore','恢复','RotateCcw','soft',d)}`);
+    case 'preview':return pop(esc(r.title||'预览'),`<div class="md-view trash-md">${window.InkStudio?InkStudio.renderMarkdown(r.body)||'<div class="md-empty">（空内容）</div>':esc(r.body)}</div><div class="row end" style="margin-top:14px">${btn('restore','恢复','RotateCcw','soft',d)}</div>`,'wide-modal');
     case 'sort':return sortMenu();
     case 'up':case 'downrow':{
       const rows=byBook().filter(x=>x.type===page).sort((a,b)=>a.order-b.order);
@@ -837,6 +865,9 @@ document.addEventListener('click',e=>{
   if(b)act(b.dataset.a,b.dataset.id||'').catch(err=>toast('未能完成操作，'+err.message));
   if(e.target===$('#overlay'))closePop();
 });
+document.addEventListener('dblclick',e=>{
+  if(e.target.closest?.('#mdPreview')&&mdMode==='preview')applyMdMode('edit');
+});
 document.addEventListener('input',e=>{
   const id=e.target.id;
   if(id==='q'){query=e.target.value;if(page==='foreshadow'&&window.InkStudio){const el=$('#list');if(el)el.outerHTML=InkStudio.renderForeshadowList()}else if($('#list'))$('#list').innerHTML=viewList()}
@@ -845,6 +876,7 @@ document.addEventListener('input',e=>{
   if(['owner','body','detail','title','scEdPov','scEdLoc','scEdSt','scEdConf'].includes(id)){
     const wc=words($('#body').value);
     if($('#words'))$('#words').textContent=wc+' 字';
+    if(id==='body'&&mdMode!=='edit')renderMdPreview();
     if(id==='body'&&window.InkStudio?.updateOutlineLiveWords)InkStudio.updateOutlineLiveWords(editorOld,wc);
     if($('#hint'))$('#hint').textContent='正在编辑…';clearTimeout(timer);timer=setTimeout(()=>saveEdit(),420);
   }

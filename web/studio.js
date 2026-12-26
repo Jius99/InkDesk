@@ -272,7 +272,7 @@ window.InkStudio = (() => {
         </div>
         <button class="snippet" data-a="edit" data-id="${esc(ch.id)}">
           <b>${esc(ch.title || '未命名章节')}</b>
-          <span>${esc(ch.body.slice(0, 220))}${ch.body.length > 220 ? '…' : (!ch.body && scenes.length ? `包含 ${scenes.length} 个场景` : '')}</span>
+          ${ch.body ? `<div class="md-view md-card">${renderMarkdown(ch.body, { compact: true, maxLen: 260 })}</div>` : (scenes.length ? `<span>包含 ${scenes.length} 个场景</span>` : '<span></span>')}
         </button>
         ${outlineStrip}
         <div class="count">${totW.toLocaleString()} 字${scenes.length ? ` · ${scenes.length} 个场景` : ''}</div>
@@ -286,7 +286,7 @@ window.InkStudio = (() => {
       const volWords = v.chapters.reduce((n, x) => n + C.words(x.ch.body) + x.scenes.reduce((m, s) => m + C.words(s.body), 0), 0);
       const volScenes = v.chapters.reduce((n, x) => n + x.scenes.length, 0);
       const bodyHtml = closed ? '' : `<div class="tree-vol-body">
-        ${v.synopsis ? `<p class="vol-synopsis">${esc(v.synopsis.slice(0, 200))}${v.synopsis.length > 200 ? '…' : ''}</p>` : ''}
+        ${v.synopsis ? `<div class="vol-synopsis md-view md-card">${renderMarkdown(v.synopsis, { compact: true, maxLen: 240 })}</div>` : ''}
         ${v.chapters.length ? v.chapters.map(item => renderChapterNode(item, chIndex++)).join('') : '<div class="empty-mini">本卷暂无章节，点右侧「+ 新章」开始写作。</div>'}
       </div>`;
       return `<section class="tree-vol ${closed ? 'closed' : ''}">
@@ -384,7 +384,7 @@ window.InkStudio = (() => {
             ${C.ib('actions', '更多操作', 'Ellipsis', r.id)}
           </div>
           <div class="fs-title"><b>${esc(r.title)}</b></div>
-          ${r.body ? `<p class="fs-desc">${esc(r.body.slice(0, 260))}${r.body.length > 260 ? '…' : ''}</p>` : ''}
+          ${r.body ? `<div class="fs-desc md-view md-card">${renderMarkdown(r.body, { compact: true, maxLen: 320 })}</div>` : ''}
           <div class="fs-links">
             ${plantedLabel ? `<button type="button" class="pill-link" data-a="edit" data-id="${esc(m.plantedChapterId)}">埋设：${esc(plantedLabel)}</button>` : ''}
             ${m.plantedNote ? `<span class="fs-note">「${esc(m.plantedNote)}」</span>` : ''}
@@ -815,7 +815,7 @@ window.InkStudio = (() => {
             ${C.ib('st_cv_del_node', '删除卡片', 'X', n.id)}
           </div>
         </div>
-        <div class="cv-body">${esc(bodyText.slice(0, 320))}${bodyText.length > 320 ? '…' : ''}</div>
+        <div class="cv-body md-view md-card">${renderMarkdown(bodyText, { compact: true, maxLen: 360 })}</div>
         <div class="cv-resize" data-resize-id="${esc(n.id)}"></div>
       </div>`;
     }).join('');
@@ -1253,52 +1253,205 @@ window.InkStudio = (() => {
     return !same;
   }
 
-  function renderOutlineMarkdown(raw) {
-    const src = String(raw || '').replace(/\r\n?/g, '\n').trim();
+  function renderInlineMd(rawLine, compact = false) {
+    const codeSlots = [];
+    const withCodeSlots = String(rawLine || '').replace(/`([^`\n]+)`/g, (_, code) => {
+      const idx = codeSlots.length;
+      codeSlots.push(`<code>${C.esc(code)}</code>`);
+      return `\u0000MDCD${idx}\u0000`;
+    });
+    let s = C.esc(withCodeSlots);
+    // Safe inline raster data-URL images (strictly data:image/png|jpeg|webp|gif)
+    s = s.replace(/!\[([^\]]*)\]\((data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+)\)/g, (_, alt, url) => {
+      const safe = safeImg(url);
+      if (!safe) return alt;
+      return compact ? `<span class="md-link-txt">[图片：${alt || '配图'}]</span>` : `<img class="md-img" src="${safe}" alt="${alt}">`;
+    });
+    // Safe http/https links only (blocks javascript:, data:, etc.)
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => (
+      compact ? `<span class="md-link-txt">${label}</span>` : `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`
+    ));
+    s = s.replace(/\*\*\*([^*\n]+)\*\*\*/g, '<strong><em>$1</em></strong>');
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
+    s = s.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+    s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+    return s.replace(/\u0000MDCD(\d+)\u0000/g, (_, i) => codeSlots[Number(i)] || '');
+  }
+
+  function splitTableCells(line) {
+    return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+  }
+
+  function isTableSep(line) {
+    const trimmed = line.trim();
+    if (!trimmed.includes('|') || !trimmed.includes('-')) return false;
+    const cells = splitTableCells(trimmed);
+    return cells.length >= 1 && cells.every(c => /^:?-{3,}:?$/.test(c));
+  }
+
+  function renderMarkdown(raw, opts = {}) {
+    const compact = !!opts.compact;
+    const maxLen = Number(opts.maxLen) || 0;
+    let src = String(raw || '').replace(/\r\n?/g, '\n');
+    let truncated = false;
+    if (maxLen > 0 && src.length > maxLen) {
+      src = src.slice(0, maxLen);
+      const cut = Math.max(src.lastIndexOf('\n'), src.lastIndexOf('。'), src.lastIndexOf(' '));
+      if (cut > maxLen * 0.65) src = src.slice(0, cut);
+      truncated = true;
+    }
+    src = src.trim();
     if (!src) return '';
-    const inline = s => C.esc(s)
-      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
-      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+
     const lines = src.split('\n');
-    let out = '', listTag = '', para = [];
+    let out = '', listTag = '', para = [], quote = [];
     const flushPara = () => {
       if (!para.length) return;
-      out += `<p>${para.map(inline).join('<br>')}</p>`;
+      out += `<p>${para.map(l => renderInlineMd(l, compact)).join('<br>')}</p>`;
       para = [];
+    };
+    const flushQuote = () => {
+      if (!quote.length) return;
+      out += `<blockquote>${quote.map(l => renderInlineMd(l, compact)).join('<br>')}</blockquote>`;
+      quote = [];
     };
     const closeList = () => {
       if (!listTag) return;
       out += `</${listTag}>`;
       listTag = '';
     };
-    for (const rawLine of lines) {
-      const line = rawLine.trimEnd();
-      const trimmed = line.trim();
-      if (!trimmed) { flushPara(); closeList(); continue; }
-      const hm = /^#{1,4}\s+(.+)$/.exec(trimmed);
-      if (hm) { flushPara(); closeList(); out += `<h4>${inline(hm[1])}</h4>`; continue; }
-      const bm = /^>\s?(.*)$/.exec(trimmed);
-      if (bm) { flushPara(); closeList(); out += `<blockquote>${inline(bm[1])}</blockquote>`; continue; }
-      const ul = /^[-*•]\s+(.+)$/.exec(trimmed);
-      if (ul) {
-        flushPara();
-        if (listTag !== 'ul') { closeList(); listTag = 'ul'; out += '<ul>'; }
-        out += `<li>${inline(ul[1])}</li>`;
+
+    for (let i = 0; i < lines.length; i++) {
+      const rawLine = lines[i];
+      const trimmed = rawLine.trim();
+
+      // Fenced code block ```
+      if (/^```/.test(trimmed)) {
+        flushPara(); flushQuote(); closeList();
+        const codeLines = [];
+        i++;
+        while (i < lines.length && !/^```/.test(lines[i].trim())) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        out += `<pre class="md-code"><code>${C.esc(codeLines.join('\n'))}</code></pre>`;
         continue;
       }
+
+      if (!trimmed) { flushPara(); flushQuote(); closeList(); continue; }
+
+      // Horizontal rule
+      if (/^([-*_])(?:\s*\1){2,}$/.test(trimmed)) {
+        flushPara(); flushQuote(); closeList();
+        out += '<hr>';
+        continue;
+      }
+
+      // Headings # ~ ######
+      const hm = /^(#{1,6})\s+(.+)$/.exec(trimmed);
+      if (hm) {
+        flushPara(); flushQuote(); closeList();
+        const lvl = compact ? Math.min(4, Math.max(3, hm[1].length + 1)) : Math.min(4, hm[1].length);
+        out += `<h${lvl}>${renderInlineMd(hm[2], compact)}</h${lvl}>`;
+        continue;
+      }
+
+      // Blockquote >
+      const bm = /^>\s?(.*)$/.exec(trimmed);
+      if (bm) {
+        flushPara(); closeList();
+        quote.push(bm[1]);
+        continue;
+      }
+      flushQuote();
+
+      // GFM Table
+      if (trimmed.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+        flushPara(); closeList();
+        const headers = splitTableCells(trimmed);
+        const aligns = splitTableCells(lines[i + 1]).map(c =>
+          c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : 'left'
+        );
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+          rows.push(splitTableCells(lines[i]));
+          i++;
+        }
+        i--;
+        const ths = headers.map((h, ci) => `<th style="text-align:${aligns[ci] || 'left'}">${renderInlineMd(h, compact)}</th>`).join('');
+        const trs = rows.map(r => `<tr>${headers.map((_, ci) => `<td style="text-align:${aligns[ci] || 'left'}">${renderInlineMd(r[ci] || '', compact)}</td>`).join('')}</tr>`).join('');
+        out += `<div class="md-table-wrap"><table class="md-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
+        continue;
+      }
+
+      // Task list - [ ] / - [x]
+      const tm = /^[-*+]\s+\[([ xX])\]\s+(.+)$/.exec(trimmed);
+      if (tm) {
+        flushPara();
+        if (listTag !== 'ul-task') {
+          if (listTag) out += listTag === 'ul-task' ? '</ul>' : `</${listTag}>`;
+          listTag = 'ul-task';
+          out += '<ul class="md-tasks">';
+        }
+        const checked = tm[1].toLowerCase() === 'x';
+        out += `<li class="${checked ? 'done' : ''}"><span class="md-tbox">${checked ? '✓' : ''}</span><span>${renderInlineMd(tm[2], compact)}</span></li>`;
+        continue;
+      }
+
+      // Unordered list
+      const ul = /^[-*+•]\s+(.+)$/.exec(trimmed);
+      if (ul) {
+        flushPara();
+        if (listTag !== 'ul') {
+          if (listTag) out += listTag === 'ul-task' ? '</ul>' : `</${listTag}>`;
+          listTag = 'ul';
+          out += '<ul>';
+        }
+        out += `<li>${renderInlineMd(ul[1], compact)}</li>`;
+        continue;
+      }
+
+      // Ordered list
       const ol = /^\d+\.\s+(.+)$/.exec(trimmed);
       if (ol) {
         flushPara();
-        if (listTag !== 'ol') { closeList(); listTag = 'ol'; out += '<ol>'; }
-        out += `<li>${inline(ol[1])}</li>`;
+        if (listTag !== 'ol') {
+          if (listTag) out += listTag === 'ul-task' ? '</ul>' : `</${listTag}>`;
+          listTag = 'ol';
+          out += '<ol>';
+        }
+        out += `<li>${renderInlineMd(ol[1], compact)}</li>`;
         continue;
       }
-      closeList();
+
+      if (listTag) { out += listTag === 'ul-task' ? '</ul>' : `</${listTag}>`; listTag = ''; }
       para.push(trimmed);
     }
+
     flushPara();
-    closeList();
+    flushQuote();
+    if (listTag) out += listTag === 'ul-task' ? '</ul>' : `</${listTag}>`;
+    if (truncated) out += '<span class="md-more">…</span>';
     return out;
+  }
+
+  function stripMarkdown(raw) {
+    return String(raw || '')
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/^#{1,6}\s+/gm, '')
+      .replace(/^>\s?/gm, '')
+      .replace(/^[-*+•]\s+(\[[ xX]\]\s+)?/gm, '')
+      .replace(/(\*\*|__|~~|\*|`)/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function renderOutlineMarkdown(raw) {
+    return renderMarkdown(raw, { compact: false });
   }
 
   function renderOutlineProgress(ch, liveBodyWords = null) {
@@ -1564,7 +1717,7 @@ window.InkStudio = (() => {
 
   function renderUpdateCard(upd, isPhone) {
     const esc = C.esc;
-    const u = upd || { currentVersion: '1.4.0', repo: 'Jius99/InkDesk', autoCheck: true, checkedAt: 0, latestVersion: '', tagName: '', hasUpdate: false, updateAvailable: false, assets: [], error: '' };
+    const u = upd || { currentVersion: '1.4.1', repo: 'Jius99/InkDesk', autoCheck: true, checkedAt: 0, latestVersion: '', tagName: '', hasUpdate: false, updateAvailable: false, assets: [], error: '' };
     const statusText = updBusy ? '正在检查…' : u.updateAvailable ? ('有新版本 ' + (u.tagName || 'v' + u.latestVersion)) : u.latestVersion ? '已是最新版本' : '待检查';
     const checkedLabel = u.checkedAt ? C.when(u.checkedAt) : '尚未检查';
     const winAsset = (u.assets || []).find(a => a.target === 'windows');
@@ -1583,7 +1736,7 @@ window.InkStudio = (() => {
     return `<section class="card upd-card">
       <h2>${C.icon('CloudCheck', 21)}软件更新 · GitHub<span class="dot">${esc(statusText)}</span></h2>
       <p>当前版本 <strong>v${esc(u.currentVersion)}</strong> · 仓库 <code>${esc(u.repo)}</code> · 最近检查：${esc(checkedLabel)}${u.latestVersion ? ` · 最新版本 <strong>${esc(u.tagName || 'v' + u.latestVersion)}</strong>` : ''}</p>
-      ${notesShort ? `<pre class="upd-notes">${esc(notesShort)}</pre>` : ''}
+      ${notesShort ? `<div class="upd-notes md-view md-card">${renderMarkdown(notesShort)}</div>` : ''}
       <div class="row wrap">${actions.join('')}</div>
       ${u.error ? `<p class="warn">${esc(u.error)}</p>` : ''}
       <p><small>仅向 GitHub Releases 读取版本元数据，不上传任何本地书稿；Windows 下载后会自动校验 SHA-256 哈希。</small></p>
@@ -2422,6 +2575,7 @@ window.InkStudio = (() => {
     universeBanner, renderStoryTree, renderForeshadow, renderForeshadowList, renderRelGraph, renderCanvas,
     renderEditorOutline, openChapterOutlineModal, updateBanner, renderUpdateCard,
     renderGitHubSyncCard, openGitHubSyncHistoryModal, setGhSyncBusy: v => { ghSyncBusy = !!v; },
+    renderMarkdown, stripMarkdown,
     outlineChapterFor, chapterHasOutline, syncOutlineForEditor, flushOutlineSave,
     updateOutlineLiveWords, refreshOpenOutline,
     roleAvatar, renderRoleMediaBar, handlePickedImage,

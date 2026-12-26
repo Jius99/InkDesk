@@ -668,7 +668,7 @@ test('桌面端与手机端工坊 E2E 交互（共享世界观、卷章场景树
   await page.locator('[data-a="st_fs_clue_save"]').click();
   await page.locator('.clue-row', { hasText: '指针倒转三格' }).waitFor();
 
-  // 4. 人物卡图片 + 人物关系图
+  // 4. 人物卡图片 + Markdown 渲染与预览模式 + 人物关系图
   const tinyPngBuf = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
   for (const roleName of ['林北', '陈默']) {
     await page.locator('.side [data-a="nav"][data-id="role"]').click();
@@ -676,6 +676,16 @@ test('桌面端与手机端工坊 E2E 交互（共享世界观、卷章场景树
     await page.locator('#title').fill(roleName);
     await page.locator('#detail').fill('巡夜人');
     if (roleName === '林北') {
+      await page.locator('#body').fill('## 外观特征\n- **能力**：修复钟表\n- [x] 已激活\n\n| 项目 | 数值 |\n| --- | --- |\n| 敏捷 | S |\n\n<script>window.__xss=1</script>');
+      // 切换编辑器到「分栏」实时预览 Markdown 并校验表格、标题、待办与防 XSS
+      await page.locator('.md-seg [data-a="mdmode"][data-id="split"]').click();
+      await page.locator('#mdPreview h2', { hasText: '外观特征' }).waitFor();
+      await page.locator('#mdPreview strong', { hasText: '能力' }).waitFor();
+      await page.locator('#mdPreview table.md-table td', { hasText: '敏捷' }).waitFor();
+      await page.locator('#mdPreview .md-tasks li.done').waitFor();
+      assert.equal(await page.evaluate(() => window.__xss || 0), 0, 'Markdown 渲染不得执行内嵌脚本');
+      // 切回编辑模式以便后续测试
+      await page.locator('.md-seg [data-a="mdmode"][data-id="edit"]').click();
       const [picker] = await Promise.all([page.waitForEvent('filechooser'), page.locator('[data-a="st_role_img_pick"]').click()]);
       await picker.setFiles({ name: 'portrait.png', mimeType: 'image/png', buffer: tinyPngBuf });
       await page.locator('.role-gal-item').waitFor();
@@ -683,6 +693,9 @@ test('桌面端与手机端工坊 E2E 交互（共享世界观、卷章场景树
     await page.locator('[data-a="done"]').click();
   }
   await page.locator('.role-thumb').waitFor();
+  // 人物卡片列表应直接渲染 Markdown 标题与加粗，不显示原始 ## 符号
+  await page.locator('.entry .md-view.md-card h3', { hasText: '外观特征' }).waitFor();
+  await page.locator('.entry .md-view.md-card strong', { hasText: '能力' }).waitFor();
   await page.locator('.side [data-a="nav"][data-id="relgraph"]').click();
   await page.locator('.rel-node', { hasText: '林北' }).waitFor();
   await page.locator('.rel-node .rel-avatar img').waitFor();
@@ -728,6 +741,12 @@ test('桌面端与手机端工坊 E2E 交互（共享世界观、卷章场景树
   });
   assert.ok(mobGeo.oTop < mobGeo.bTop, '手机端细纲应置顶在正文上方');
   assert.ok(mobGeo.overflow <= 1, '手机端分栏编辑器存在横向溢出 ' + mobGeo.overflow + 'px');
+  // 手机端切换 Markdown 预览模式亦须零横向溢出
+  await page.locator('.md-seg [data-a="mdmode"][data-id="preview"]').click();
+  await page.locator('#mdPreview').waitFor();
+  const mobPrevOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.ok(mobPrevOverflow <= 1, '手机端 Markdown 预览存在横向溢出 ' + mobPrevOverflow + 'px');
+  await page.locator('.md-seg [data-a="mdmode"][data-id="edit"]').click();
   await page.locator('[data-a="done"]').click();
   assert.deepEqual(errs, [], '页面存在运行时错误');
 });
